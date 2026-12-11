@@ -1,0 +1,11 @@
+# Betriebssystem / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Lokale Notizen oder Zugangsdaten nie committen
+.env
+.env.*
+*.local
+secrets*

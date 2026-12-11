@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121212">
+  <meta name="description" content="Zeigt den Song, der gerade auf Spotify läuft, und die Genres des Künstlers.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Genre">
+  <title>Spotify Genre</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Spotify Genre</h1>
+      <button id="logout" class="link" hidden>Abmelden</button>
+    </header>
+
+    <section id="login-view" hidden>
+      <p class="lead">Melde dich mit Spotify an, um zu sehen, welche Genres der aktuelle Song hat.</p>
+      <button id="login" class="primary">Mit Spotify anmelden</button>
+    </section>
+
+    <section id="player-view" hidden>
+      <div id="track" hidden>
+        <img id="cover" alt="" width="640" height="640">
+        <p id="paused" class="muted" hidden>Pausiert</p>
+        <h2 id="title"></h2>
+        <p id="artist"></p>
+        <ul id="genres" aria-label="Genres"></ul>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </section>
+
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
