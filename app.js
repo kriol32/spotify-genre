@@ -2,10 +2,11 @@
 
 const POLL_MS = 5000;
 const API = "https://api.spotify.com/v1";
+const MB = "https://musicbrainz.org/ws/2";
 const TOKEN_URL = "https://accounts.spotify.com/api/token";
 const AUTH_URL = "https://accounts.spotify.com/authorize";
 const STORE = { access: "sg_access_token", refresh: "sg_refresh_token", expires: "sg_expires_at",
-                verifier: "sg_pkce_verifier", state: "sg_pkce_state", genres: "sg_genre_cache" };
+                verifier: "sg_pkce_verifier", state: "sg_pkce_state", genres: "sg_genre_cache_v2" };
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -126,19 +127,63 @@ async function api(path, retried = false) {
   return data;
 }
 
+// ---------- Genres ----------
+
 // Genres pro Artist-ID, auch über Neuladen hinweg (sie ändern sich selten).
+// Eintrag: { genres: [...], source: "Spotify" | "MusicBrainz" | null }
+store.del("sg_genre_cache"); // alter Cache aus v1 enthielt nur leere Listen
 const genreCache = (() => {
   try { return JSON.parse(store.get(STORE.genres)) || {}; } catch { return {}; }
 })();
 
-async function getGenres(artistId) {
-  if (!genreCache[artistId]) {
+// MusicBrainz erlaubt höchstens 1 Anfrage pro Sekunde.
+let mbNext = 0;
+async function mb(path) {
+  const wait = mbNext - Date.now();
+  mbNext = Math.max(Date.now(), mbNext) + 1100;
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  const res = await fetch(`${MB}${path}${path.includes("?") ? "&" : "?"}fmt=json`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`MusicBrainz-Fehler ${res.status}`);
+  return res.json();
+}
+
+const norm = (s) => s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+async function musicBrainzGenres(artist) {
+  // 1. Genau über den Spotify-Link, den MusicBrainz beim Künstler hinterlegt hat.
+  const link = await mb(`/url?resource=${encodeURIComponent(`https://open.spotify.com/artist/${artist.id}`)}&inc=artist-rels`);
+  let mbid = link?.relations?.find((r) => r.artist)?.artist.id;
+  // 2. Sonst per Name, aber nur bei exakt gleichem Namen, damit kein falscher Künstler erscheint.
+  if (!mbid && artist.name) {
+    const found = await mb(`/artist?query=${encodeURIComponent(`artist:"${artist.name.replace(/"/g, "")}"`)}&limit=5`);
+    mbid = found?.artists?.find((a) => a.score >= 90 && norm(a.name) === norm(artist.name))?.id;
+  }
+  if (!mbid) return [];
+  const info = await mb(`/artist/${mbid}?inc=genres`);
+  return (info?.genres || [])
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 8)
+    .map((g) => g.name);
+}
+
+async function getGenres(artist) {
+  if (!genreCache[artist.id]) {
     // Nur Einzelabfrage: "Get Several Artists" gibt es seit Feb. 2026 nicht mehr.
-    const artist = await api(`/artists/${encodeURIComponent(artistId)}`);
-    genreCache[artistId] = artist?.genres || [];
+    const data = await api(`/artists/${encodeURIComponent(artist.id)}`);
+    // Seit 2026 liefert Spotify Apps im Development Mode meist keine Genres mehr.
+    let entry = { genres: data?.genres || [], source: "Spotify" };
+    if (!entry.genres.length) {
+      try {
+        entry = { genres: await musicBrainzGenres(artist), source: "MusicBrainz" };
+      } catch {
+        return { genres: [], source: null }; // MusicBrainz nicht erreichbar: nicht cachen, später neu versuchen
+      }
+    }
+    genreCache[artist.id] = entry;
     store.set(STORE.genres, JSON.stringify(genreCache));
   }
-  return genreCache[artistId];
+  return genreCache[artist.id];
 }
 
 // ---------- Anzeige ----------
@@ -156,13 +201,15 @@ function showError(msg) {
 
 function showStatus(msg) {
   $("track").hidden = true;
+  progress = null;
   $("status").textContent = msg;
   lastKey = null;
 }
 
-function renderGenres(genres) {
+function renderGenres({ genres, source }) {
   const list = $("genres");
   list.replaceChildren();
+  $("genre-source").textContent = genres.length && source ? `Genres laut ${source}` : "";
   if (!genres.length) {
     const li = document.createElement("li");
     li.textContent = "Keine Genres hinterlegt";
@@ -179,6 +226,32 @@ function renderGenres(genres) {
 
 let lastKey = null; // verhindert unnötiges Neuzeichnen und Flackern
 
+// Fortschritt: Spotify liefert ihn nur alle 5 s, dazwischen rechnen wir lokal weiter.
+let progress = null;
+
+function formatTime(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function renderProgress() {
+  $("progress").hidden = !progress;
+  if (!progress) return;
+  const { base, at, duration, playing } = progress;
+  const elapsed = Math.min(duration, base + (playing ? Date.now() - at : 0));
+  $("bar-fill").style.width = `${(elapsed / duration) * 100}%`;
+  $("elapsed").textContent = formatTime(elapsed);
+  $("remaining").textContent = `-${formatTime(duration - elapsed)}`;
+}
+setInterval(() => { if (!document.hidden) renderProgress(); }, 1000);
+
+function setLink(id, url) {
+  const a = $(id);
+  if (!url?.startsWith("https://")) url = null; // nur echte Web-Links, nie javascript: o. Ä.
+  a.hidden = !url;
+  if (url) a.href = url;
+}
+
 async function update() {
   const data = await api("/me/player/currently-playing?additional_types=episode");
   const item = data?.item;
@@ -192,6 +265,11 @@ async function update() {
     return showStatus(`Gerade läuft ${name}${show}. Podcasts haben keine Genres.`);
   }
 
+  progress = item.duration_ms > 0 && typeof data.progress_ms === "number"
+    ? { base: data.progress_ms, at: Date.now(), duration: item.duration_ms, playing: data.is_playing !== false }
+    : null;
+  renderProgress();
+
   const key = `${item.id || item.uri}|${data.is_playing}`;
   if (key === lastKey) return;
 
@@ -202,12 +280,26 @@ async function update() {
   const img = item.album?.images?.[0]?.url;
   if (img) $("cover").src = img; else $("cover").removeAttribute("src");
   $("cover").alt = item.album?.name ? `Cover von ${item.album.name}` : "";
+  setLink("open-track", item.external_urls?.spotify);
+  setLink("open-artist", artist?.external_urls?.spotify);
 
-  // Lokale Dateien haben keine Artist-ID.
-  renderGenres(artist?.id ? await getGenres(artist.id) : []);
   $("status").textContent = "";
   $("track").hidden = false;
   lastKey = key;
+
+  // Lokale Dateien haben keine Artist-ID.
+  if (!artist?.id) return renderGenres({ genres: [] });
+  if (!genreCache[artist.id]) {
+    $("genres").replaceChildren(Object.assign(document.createElement("li"), { textContent: "Suche Genres …" }));
+    $("genre-source").textContent = "";
+  }
+  try {
+    const result = await getGenres(artist);
+    if (lastKey === key) renderGenres(result);
+  } catch (err) {
+    lastKey = null; // beim nächsten Durchlauf neu versuchen
+    throw err;
+  }
 }
 
 // ---------- Polling ----------

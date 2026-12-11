@@ -33,7 +33,16 @@
         <p id="paused" class="muted" hidden>Pausiert</p>
         <h2 id="title"></h2>
         <p id="artist"></p>
+        <div id="progress" hidden>
+          <div class="bar"><div id="bar-fill"></div></div>
+          <div class="times"><span id="elapsed"></span><span id="remaining"></span></div>
+        </div>
         <ul id="genres" aria-label="Genres"></ul>
+        <p id="genre-source" class="muted small"></p>
+        <p class="links">
+          <a id="open-track" target="_blank" rel="noopener">Song in Spotify öffnen</a>
+          <a id="open-artist" target="_blank" rel="noopener">Künstler in Spotify öffnen</a>
+        </p>
       </div>
       <p id="status" class="status" role="status"></p>
     </section>
