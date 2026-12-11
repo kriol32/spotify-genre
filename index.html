@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
   <main>
@@ -50,7 +50,8 @@
     <p id="error" class="error" role="alert" hidden></p>
   </main>
 
-  <script src="config.js"></script>
-  <script src="app.js"></script>
+  <!-- ?v= bei jeder Änderung an CSS/JS erhöhen, damit Handy-Apps nicht die alte Version aus dem Cache nehmen -->
+  <script src="config.js?v=3"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>
