@@ -150,22 +150,35 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     const u = new URL(r.request().url());
     calls.wiki.push(u.host);
     assert.equal(u.searchParams.get("origin"), "*");
-    if (u.host.startsWith("en")) {
-      assert.equal(u.searchParams.get("gsrsearch"), "indie rock music genre");
-      return r.fulfill({ json: { query: { pages: { 1: { title: "Indie rock", extract: "English text.", fullurl: "https://en.wikipedia.org/wiki/Indie_rock", pageprops: { wikibase_item: "Q11365" }, langlinks: [{ lang: "de", "*": "Indie-Rock" }] } } } } });
-    }
+    assert.equal(u.host, "de.wikipedia.org");
     assert.equal(u.searchParams.get("titles"), "Indie-Rock");
     r.fulfill({ json: { query: { pages: { 2: { title: "Indie-Rock", extract: "Indie-Rock ist eine Stilrichtung der Rockmusik.", fullurl: "https://de.wikipedia.org/wiki/Indie-Rock" } } } } });
   });
   await ctx.route("https://www.wikidata.org/**", (r) => {
     const u = new URL(r.request().url());
+    const p = u.searchParams;
     calls.wiki.push("wikidata");
-    if (u.searchParams.get("props") === "claims") {
-      const c = (id) => ({ mainsnak: { datavalue: { value: { id } } } });
-      return r.fulfill({ json: { entities: { Q11365: { claims: { P279: [c("Q11399"), c("Q188451")], P737: [c("Q1298934")] } } } } });
+    assert.equal(p.get("origin"), "*");
+    const c = (id) => ({ mainsnak: { datavalue: { value: { id } } } });
+    const genre = [c("Q188451")];
+    if (p.get("action") === "wbsearchentities") {
+      assert.equal(p.get("search"), "indie rock");
+      // Erster Treffer ist kein Genre (z. B. ein Album) und muss übersprungen werden.
+      return r.fulfill({ json: { search: [{ id: "Q999" }, { id: "Q11365" }] } });
     }
-    assert.equal(u.searchParams.get("ids"), "Q11399|Q1298934");
-    r.fulfill({ json: { entities: { Q11399: { labels: { de: { value: "Rockmusik" } } }, Q1298934: { labels: { en: { value: "Punk rock" } } } } } });
+    if (p.get("ids") === "Q999|Q11365") {
+      return r.fulfill({ json: { entities: {
+        Q999: { claims: { P31: [c("Q482994")] }, labels: { en: { value: "Indie Rock (Album)" } } },
+        Q11365: { claims: { P31: genre, P279: [c("Q11399"), c("Q188451")], P737: [c("Q1298934"), c("Q5")] },
+          sitelinks: { dewiki: { title: "Indie-Rock" } }, labels: { de: { value: "Indie-Rock" } } },
+      } } });
+    }
+    assert.equal(p.get("ids"), "Q11399|Q1298934|Q5");
+    r.fulfill({ json: { entities: {
+      Q11399: { claims: { P31: genre }, labels: { de: { value: "Rockmusik" } } },
+      Q1298934: { claims: { P31: genre }, labels: { en: { value: "Punk rock" } } },
+      Q5: { claims: { P31: [c("Q215627")] }, labels: { de: { value: "Mensch" } } }, // kein Genre: ausblenden
+    } } });
   });
 
   const tags = () => page.$$eval("#genres li", (l) => l.map((x) => x.textContent));
@@ -304,6 +317,9 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     assert(await page.isHidden("#similar"));
     S.mbDown = false;
     await page.waitForSelector("#similar:not([hidden])", { timeout: 60000 });
+    // Sobald MusicBrainz wieder antwortet, ersetzen dessen Genres die von Apple.
+    await waitTags(["indie rock", "modern rock", "garage rock"], 60000);
+    assert.equal(await source(), "Genres laut MusicBrainz");
     S.appleForT1 = false;
   });
 

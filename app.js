@@ -275,11 +275,12 @@ async function findGenres(item) {
 
   const trackKey = `track:${item.id || item.uri}`;
   const hit = cached(trackKey);
-  if (hit) return hit.genres.length || !error ? hit : { ...hit, error };
+  // retry: Apple sprang nur ein, weil MusicBrainz hakte. Später MusicBrainz noch einmal fragen.
+  if (hit) return hit.genres.length || !error ? { ...hit, retry: Boolean(error) } : { ...hit, error };
   try {
     const genres = await appleGenres(item);
     remember(trackKey, genres, "Apple Music");
-    if (genres.length) return { genres, source: "Apple Music" };
+    if (genres.length) return { genres, source: "Apple Music", retry: Boolean(error) };
   } catch (err) {
     if (!(err instanceof SourceDown)) throw err;
     error ??= `Apple Music nicht erreichbar (${err.message})`;
@@ -357,7 +358,8 @@ async function loadSimilar(item) {
 
 // ---------- Genre-Erklärung (Wikipedia + Wikidata, ohne API-Key) ----------
 
-const INFO_KEY = "sg_genre_info_v1";
+const INFO_KEY = "sg_genre_info_v2";
+store.del("sg_genre_info_v1"); // v1 fand teils falsche Artikel
 const infoCache = (() => {
   try { return JSON.parse(store.get(INFO_KEY)) || {}; } catch { return {}; }
 })();
@@ -367,36 +369,43 @@ const wikidata = (params) => getJson(`https://www.wikidata.org/w/api.php?${new U
 const EXTRACT = { prop: "extracts|info", exintro: "1", explaintext: "1", exsentences: "3", inprop: "url" };
 const MUSIC_GENRE = "Q188451"; // „Musikrichtung“ an sich ist kein hilfreicher Tipp
 
+// Sucht das Genre bei Wikidata und nimmt nur Treffer, die dort wirklich als Musikgenre geführt sind.
+// So landet z. B. „Deutschrap“ bei „Deutscher Hip-Hop“ statt bei einer zufälligen Sängerin.
+const isGenre = (e) => (e?.claims?.P31 || []).some((c) => c.mainsnak?.datavalue?.value?.id === MUSIC_GENRE);
+const label = (e) => e?.labels?.de?.value || e?.labels?.en?.value;
+
 async function genreInfo(name) {
   const key = name.toLowerCase();
   if (infoCache[key]) return infoCache[key];
 
-  // Englische Wikipedia findet die (meist englischen) Genre-Namen am besten.
-  const en = await wiki("en", {
-    ...EXTRACT, generator: "search", gsrsearch: `${name} music genre`, gsrlimit: "1",
-    prop: "extracts|info|pageprops|langlinks", ppprop: "wikibase_item", lllang: "de",
-  });
-  const page = Object.values(en?.query?.pages || {})[0];
-  if (!page) return { title: name, text: null, url: null, related: [] };
-
-  let info = { title: page.title, text: page.extract, url: page.fullurl, related: [] };
-  const deTitle = page.langlinks?.[0]?.["*"];
-  if (deTitle) {
-    const de = Object.values((await wiki("de", { ...EXTRACT, titles: deTitle }))?.query?.pages || {})[0];
-    if (de?.extract) info = { ...info, title: de.title, text: de.extract, url: de.fullurl };
+  const term = name.split("/")[0].trim(); // Apple liefert z. B. „Hip-Hop/Rap“
+  let entity = null;
+  for (const language of ["en", "de"]) {
+    const found = await wikidata({ action: "wbsearchentities", search: term, language, uselang: language, type: "item", limit: "7" });
+    const ids = (found?.search || []).map((r) => r.id);
+    if (!ids.length) continue;
+    const ents = (await wikidata({ ids: ids.join("|"), props: "claims|sitelinks|labels", languages: "de|en" }))?.entities || {};
+    entity = ids.map((id) => ents[id]).find(isGenre);
+    if (entity) break;
   }
 
-  // Verwandte Genres: übergeordnete Genres, Einflüsse und daraus entstandene Genres.
-  const qid = page.pageprops?.wikibase_item;
-  if (qid) {
-    const claims = (await wikidata({ ids: qid, props: "claims" }))?.entities?.[qid]?.claims || {};
+  let info = { title: label(entity) || name, text: null, url: null, related: [] };
+  if (entity) {
+    // Deutscher Wikipedia-Artikel, sonst der englische.
+    const [lang, title] = entity.sitelinks?.dewiki ? ["de", entity.sitelinks.dewiki.title]
+      : entity.sitelinks?.enwiki ? ["en", entity.sitelinks.enwiki.title] : [];
+    if (title) {
+      const page = Object.values((await wiki(lang, { ...EXTRACT, titles: title }))?.query?.pages || {})[0];
+      if (page?.extract) info = { ...info, title: page.title, text: page.extract, url: page.fullurl };
+    }
+    // Verwandte Genres: übergeordnete Genres, Einflüsse und daraus entstandene Genres.
     const ids = [...new Set(["P279", "P737", "P4969"]
-      .flatMap((p) => claims[p] || [])
+      .flatMap((p) => entity.claims?.[p] || [])
       .map((c) => c.mainsnak?.datavalue?.value?.id)
-      .filter((id) => id && id !== MUSIC_GENRE))].slice(0, 8);
+      .filter((id) => id && id !== MUSIC_GENRE))].slice(0, 10);
     if (ids.length) {
-      const labels = (await wikidata({ ids: ids.join("|"), props: "labels", languages: "de|en" }))?.entities || {};
-      info.related = ids.map((id) => labels[id]?.labels?.de?.value || labels[id]?.labels?.en?.value).filter(Boolean);
+      const rel = (await wikidata({ ids: ids.join("|"), props: "labels|claims", languages: "de|en" }))?.entities || {};
+      info.related = ids.map((id) => rel[id]).filter(isGenre).map(label).filter(Boolean).slice(0, 8);
     }
   }
   infoCache[key] = info;
@@ -593,7 +602,7 @@ async function update() {
     try {
       const result = await findGenres(item);
       renderGenres(result);
-      if (result.error) genreRetryAt = Math.max(Date.now() + 15_000, mbPauseUntil);
+      if (result.error || result.retry) genreRetryAt = Math.max(Date.now() + 15_000, mbPauseUntil);
     } catch (err) {
       genresFor = null; // z. B. Anmeldung abgelaufen: beim nächsten Mal komplett neu
       throw err;
