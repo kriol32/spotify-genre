@@ -219,6 +219,21 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     assert.equal(await page.getAttribute("#similar-list a", "href"), "https://open.spotify.com/search/Erste%20Band");
   });
 
+  await step("Alter Cache ohne MusicBrainz-ID: ähnliche Künstler trotzdem", async () => {
+    await page.evaluate(() => {
+      const c = JSON.parse(localStorage.sg_genre_cache_v3);
+      delete c.a1.mbid;
+      localStorage.sg_genre_cache_v3 = JSON.stringify(c);
+      location.reload();
+    });
+    await page.waitForSelector("#similar:not([hidden])", { timeout: 10000 });
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.sg_genre_cache_v3).a1.mbid), "M1");
+  });
+
+  await step("Steuerung zeigt SVG-Symbole statt Emojis", async () => {
+    assert.equal(await page.$$eval(".controls button svg", (l) => l.length), 3);
+  });
+
   await step("Genre antippen: deutsche Beschreibung und verwandte Genres", async () => {
     await page.click("#genres button:text-is('indie rock')");
     await page.waitForFunction(() => document.querySelector("#gd-text").textContent.startsWith("Indie-Rock ist"));

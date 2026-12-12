@@ -212,7 +212,7 @@ async function spotifyGenres(artist) {
   }
 }
 
-async function musicBrainzGenres(artist) {
+async function findMbid(artist) {
   // Zuerst exakt über den Spotify-Link, den MusicBrainz beim Künstler hinterlegt hat.
   const link = await mb(`/url?resource=${encodeURIComponent(`https://open.spotify.com/artist/${artist.id}`)}&inc=artist-rels`);
   let mbid = link?.relations?.find((r) => r.artist)?.artist.id;
@@ -222,6 +222,11 @@ async function musicBrainzGenres(artist) {
     const found = await mb(`/artist?query=${encodeURIComponent(q)}&limit=5`);
     mbid = found?.artists?.find((a) => a.score >= 90 && norm(a.name) === norm(artist.name))?.id;
   }
+  return mbid || null;
+}
+
+async function musicBrainzGenres(artist) {
+  const mbid = await findMbid(artist);
   if (!mbid) return { genres: [], mbid: null };
   const info = await mb(`/artist/${mbid}?inc=genres`);
   const genres = (info?.genres || [])
@@ -308,9 +313,17 @@ async function similarArtists(mbid) {
 }
 
 async function loadSimilar(item) {
-  const mbid = (item.artists || []).map((a) => genreCache[a.id]?.mbid).find(Boolean);
   let list = [];
   try {
+    const artists = (item.artists || []).filter((a) => a.id);
+    let mbid = artists.map((a) => genreCache[a.id]?.mbid).find(Boolean);
+    // Ältere Cache-Einträge (vor den ähnlichen Künstlern) kennen die MusicBrainz-ID noch nicht.
+    const first = artists[0];
+    if (!mbid && first && genreCache[first.id] && !("mbid" in genreCache[first.id])) {
+      mbid = await findMbid(first);
+      genreCache[first.id].mbid = mbid;
+      store.set(GENRE_KEY, JSON.stringify(genreCache));
+    }
     if (mbid) list = await similarArtists(mbid);
   } catch {
     // Nur ein Extra: bei Fehlern den Bereich einfach ausblenden.
@@ -413,6 +426,15 @@ function genreChip(name) {
 }
 
 // ---------- Steuerung (Spotify Premium) ----------
+
+// Eigene SVG-Symbole statt Emojis, die je nach Handy bunt oder anders aussehen.
+const svg = (path) => `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="currentColor"><path d="${path}"/></svg>`;
+const ICON = {
+  play: svg("M8 5v14l11-7z"),
+  pause: svg("M6 5h4v14H6zM14 5h4v14h-4z"),
+  prev: svg("M6 5h2v14H6zM20 5v14L9 12z"),
+  next: svg("M16 5h2v14h-2zM4 5v14l11-7z"),
+};
 
 const CONTROL = {
   prev: ["POST", "/me/player/previous"],
@@ -530,7 +552,7 @@ async function update() {
     $("artist").textContent = (item.artists || []).map((a) => a.name).join(", ") || "Unbekannter Künstler";
     const playing = data.is_playing !== false;
     $("paused").hidden = playing;
-    $("playpause").textContent = playing ? "⏸\uFE0E" : "▶\uFE0E";
+    $("playpause").innerHTML = playing ? ICON.pause : ICON.play;
     $("playpause").setAttribute("aria-label", playing ? "Pause" : "Abspielen");
     $("playpause").dataset.action = playing ? "pause" : "play";
     const img = item.album?.images?.[0]?.url;
@@ -610,6 +632,9 @@ function logout() {
 
 $("login").addEventListener("click", () => login().catch((e) => showError(e.message)));
 $("logout").addEventListener("click", () => { logout(); showError(""); });
+$("prev").innerHTML = ICON.prev;
+$("next").innerHTML = ICON.next;
+$("playpause").innerHTML = ICON.pause;
 for (const id of ["prev", "next", "playpause"]) {
   $(id).addEventListener("click", (e) => {
     const action = id === "playpause" ? e.currentTarget.dataset.action || "pause" : id;
