@@ -151,8 +151,9 @@ function cached(key) {
   return Date.now() - e.at < ttl ? e : null;
 }
 
-function remember(key, genres, source) {
-  genreCache[key] = { genres, source, at: Date.now() };
+// mbid: MusicBrainz-ID des Künstlers, falls bekannt (für „ähnliche Künstler“).
+function remember(key, genres, source, mbid = null) {
+  genreCache[key] = { genres, source, mbid, at: Date.now() };
   store.set(GENRE_KEY, JSON.stringify(genreCache));
 }
 
@@ -171,12 +172,29 @@ async function getJson(url) {
 }
 
 // MusicBrainz erlaubt höchstens 1 Anfrage pro Sekunde, sonst antwortet es mit 503.
+// Nach einem Fehler pausieren alle MusicBrainz-Anfragen (15 s, dann 30, 60, höchstens 2 min),
+// damit weitere Künstler und Neuversuche den Server nicht sofort wieder treffen.
 let mbNext = 0;
+let mbPauseUntil = 0;
+let mbBackoff = 0;
+let mbLastError = "";
 async function mb(path) {
+  if (Date.now() < mbPauseUntil) throw new SourceDown(mbLastError);
   const wait = mbNext - Date.now();
   mbNext = Math.max(Date.now(), mbNext) + 1100;
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  return getJson(`${MB}${path}${path.includes("?") ? "&" : "?"}fmt=json`);
+  try {
+    const data = await getJson(`${MB}${path}${path.includes("?") ? "&" : "?"}fmt=json`);
+    mbBackoff = 0;
+    return data;
+  } catch (err) {
+    if (err instanceof SourceDown) {
+      mbBackoff = Math.min(Math.max(mbBackoff * 2, 15_000), 120_000);
+      mbPauseUntil = Date.now() + mbBackoff;
+      mbLastError = err.message;
+    }
+    throw err;
+  }
 }
 
 const norm = (s) => (s || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
@@ -203,13 +221,14 @@ async function musicBrainzGenres(artist) {
     const found = await mb(`/artist?query=${encodeURIComponent(q)}&limit=5`);
     mbid = found?.artists?.find((a) => a.score >= 90 && norm(a.name) === norm(artist.name))?.id;
   }
-  if (!mbid) return [];
+  if (!mbid) return { genres: [], mbid: null };
   const info = await mb(`/artist/${mbid}?inc=genres`);
-  return (info?.genres || [])
+  const genres = (info?.genres || [])
     .filter((g) => g.count > 0)
     .sort((a, b) => b.count - a.count)
     .slice(0, 8)
     .map((g) => g.name);
+  return { genres, mbid };
 }
 
 async function appleGenres(item) {
@@ -233,9 +252,10 @@ async function findGenres(item) {
     }
     let genres = await spotifyGenres(artist);
     let source = "Spotify";
+    let mbid = null;
     if (!genres.length) {
       try {
-        genres = await musicBrainzGenres(artist);
+        ({ genres, mbid } = await musicBrainzGenres(artist));
         source = "MusicBrainz";
       } catch (err) {
         if (!(err instanceof SourceDown)) throw err;
@@ -243,7 +263,7 @@ async function findGenres(item) {
         continue; // nicht cachen
       }
     }
-    remember(artist.id, genres, source);
+    remember(artist.id, genres, source, mbid);
     if (genres.length) return { genres, source };
   }
 
@@ -376,7 +396,7 @@ async function update() {
   try {
     const result = await findGenres(item);
     renderGenres(result);
-    if (result.error) genreRetryAt = Date.now() + 15_000;
+    if (result.error) genreRetryAt = Math.max(Date.now() + 15_000, mbPauseUntil);
   } catch (err) {
     genresFor = null; // z. B. Anmeldung abgelaufen: beim nächsten Mal komplett neu
     throw err;

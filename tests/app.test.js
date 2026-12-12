@@ -200,11 +200,16 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
   await step("MusicBrainz und Apple down: sichtbarer Hinweis, danach automatisch neuer Versuch", async () => {
     await page.evaluate(() => { localStorage.removeItem("sg_genre_cache_v3"); location.reload(); });
     S.track = "t1"; S.mbDown = true; S.appleDown = true;
+    const mbStart = calls.mb.length;
     await page.waitForFunction(() => /nicht erreichbar/.test(document.querySelector("#genre-source").textContent), null, { timeout: 15000 });
     assert.match(await source(), /MusicBrainz nicht erreichbar \(Fehler 503\), neuer Versuch gleich\./);
+    // Nach dem 503 pausiert MusicBrainz: der 2. Künstler fragt nicht sofort nach.
+    await page.waitForTimeout(3000);
+    assert.equal(calls.mb.length - mbStart, 1);
     S.mbDown = false; S.appleDown = false;
     await waitTags(["indie rock", "modern rock", "garage rock"], 25000);
     assert.equal(await source(), "Genres laut MusicBrainz");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.sg_genre_cache_v3).a1.mbid), "M1");
   });
 
   await step("Spotify-Künstlerabfrage mit Fehler bricht nichts ab", async () => {
