@@ -127,6 +127,7 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     calls.apple++;
     if (S.appleDown) return r.abort();
     const term = new URL(r.request().url()).searchParams.get("term");
+    if (term === "Die Band Erster Song" && S.appleForT1) return r.fulfill({ json: { results: [{ artistName: "Die Band", primaryGenreName: "Alternative" }] }, headers: { "Access-Control-Allow-Origin": "*" } });
     const results = term === "Leer Apple Song"
       ? [{ artistName: "Andere", trackName: "x", primaryGenreName: "Pop" }, { artistName: "Leer", trackName: "Apple Song", primaryGenreName: "Hip-Hop/Rap" }]
       : [];
@@ -260,6 +261,7 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
   await step("Feature: 1. Künstler ohne Genres, Genres vom 2. Künstler", async () => {
     S.track = "t2";
     await waitTags(["german hip hop"]);
+    await page.waitForSelector("#similar-empty:not([hidden])", { timeout: 8000 });
     assert.equal(await source(), "Genres laut MusicBrainz");
   });
 
@@ -293,6 +295,16 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     await waitTags(["indie rock", "modern rock", "garage rock"], 25000);
     assert.equal(await source(), "Genres laut MusicBrainz");
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.sg_genre_cache_v3).a1.mbid), "M1");
+  });
+
+  await step("MusicBrainz kurz down, Genres von Apple: ähnliche Künstler kommen nach", async () => {
+    await page.evaluate(() => { localStorage.removeItem("sg_genre_cache_v3"); localStorage.removeItem("sg_similar_v1"); location.reload(); });
+    S.track = "t1"; S.mbDown = true; S.appleForT1 = true;
+    await waitTags(["Alternative"], 15000);
+    assert(await page.isHidden("#similar"));
+    S.mbDown = false;
+    await page.waitForSelector("#similar:not([hidden])", { timeout: 60000 });
+    S.appleForT1 = false;
   });
 
   await step("Spotify-Künstlerabfrage mit Fehler bricht nichts ab", async () => {

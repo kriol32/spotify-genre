@@ -312,21 +312,31 @@ async function similarArtists(mbid) {
   return list;
 }
 
+const mbidCache = {}; // Spotify-Artist-ID -> MusicBrainz-ID (oder null), für Künstler ohne Genre-Eintrag
+
+async function artistMbid(artists) {
+  const known = artists.map((a) => genreCache[a.id]?.mbid).find(Boolean);
+  if (known) return known;
+  const first = artists[0];
+  if (!first) return null;
+  const entry = genreCache[first.id];
+  if (entry?.source === "MusicBrainz" && "mbid" in entry) return entry.mbid; // MusicBrainz kennt ihn nicht
+  if (first.id in mbidCache) return mbidCache[first.id];
+  // Kein oder alter Eintrag (z. B. Genres kamen von Apple, weil MusicBrainz kurz nicht antwortete).
+  const mbid = await findMbid(first);
+  mbidCache[first.id] = mbid;
+  if (entry) { entry.mbid = mbid; store.set(GENRE_KEY, JSON.stringify(genreCache)); }
+  return mbid;
+}
+
+// true = erledigt (mit oder ohne Treffer), false = Quelle nicht erreichbar, später neu versuchen.
 async function loadSimilar(item) {
   let list = [];
   try {
-    const artists = (item.artists || []).filter((a) => a.id);
-    let mbid = artists.map((a) => genreCache[a.id]?.mbid).find(Boolean);
-    // Ältere Cache-Einträge (vor den ähnlichen Künstlern) kennen die MusicBrainz-ID noch nicht.
-    const first = artists[0];
-    if (!mbid && first && genreCache[first.id] && !("mbid" in genreCache[first.id])) {
-      mbid = await findMbid(first);
-      genreCache[first.id].mbid = mbid;
-      store.set(GENRE_KEY, JSON.stringify(genreCache));
-    }
+    const mbid = await artistMbid((item.artists || []).filter((a) => a.id));
     if (mbid) list = await similarArtists(mbid);
   } catch {
-    // Nur ein Extra: bei Fehlern den Bereich einfach ausblenden.
+    return false; // Bereich bleibt ausgeblendet, nächster Durchlauf versucht es erneut
   }
   const own = new Set((item.artists || []).map((a) => norm(a.name)));
   list = list.filter((name) => !own.has(norm(name)));
@@ -340,7 +350,9 @@ async function loadSimilar(item) {
     li.append(a);
     return li;
   }));
-  $("similar").hidden = !list.length;
+  $("similar-empty").hidden = list.length > 0;
+  $("similar").hidden = false;
+  return true;
 }
 
 // ---------- Genre-Erklärung (Wikipedia + Wikidata, ohne API-Key) ----------
@@ -478,6 +490,7 @@ function showStatus(msg) {
   genresFor = null;
   $("backdrop").classList.remove("on");
   $("similar").hidden = true;
+  similarFor = null;
   genreRetryAt = 0;
 }
 
@@ -498,7 +511,8 @@ function renderGenres({ genres, source, error }) {
 let lastKey = null; // verhindert unnötiges Neuzeichnen und Flackern
 const LOADING = [];
 let genresFor = null; // Song, dessen Genres gerade angezeigt werden
-let genreRetryAt = 0; // > 0: letzte Suche scheiterte an einer Quelle, ab dann neu versuchen
+let genreRetryAt = 0;
+let similarFor = null; // Song, für den die ähnlichen Künstler geladen sind // > 0: letzte Suche scheiterte an einer Quelle, ab dann neu versuchen
 
 // Fortschritt: Spotify liefert ihn nur alle 5 s, dazwischen rechnen wir lokal weiter.
 let progress = null;
@@ -568,18 +582,27 @@ async function update() {
   }
 
   const retry = genreRetryAt && Date.now() >= genreRetryAt;
-  if (genresFor === trackId && !retry) return;
-  if (genresFor !== trackId) renderGenres({ genres: LOADING });
-  genresFor = trackId;
-  genreRetryAt = 0;
-  try {
-    const result = await findGenres(item);
-    renderGenres(result);
-    if (result.error) genreRetryAt = Math.max(Date.now() + 15_000, mbPauseUntil);
-    else await loadSimilar(item);
-  } catch (err) {
-    genresFor = null; // z. B. Anmeldung abgelaufen: beim nächsten Mal komplett neu
-    throw err;
+  if (genresFor !== trackId || retry) {
+    if (genresFor !== trackId) {
+      renderGenres({ genres: LOADING });
+      $("similar").hidden = true;
+      similarFor = null;
+    }
+    genresFor = trackId;
+    genreRetryAt = 0;
+    try {
+      const result = await findGenres(item);
+      renderGenres(result);
+      if (result.error) genreRetryAt = Math.max(Date.now() + 15_000, mbPauseUntil);
+    } catch (err) {
+      genresFor = null; // z. B. Anmeldung abgelaufen: beim nächsten Mal komplett neu
+      throw err;
+    }
+  }
+
+  // Ähnliche Künstler unabhängig von den Genres, mit eigenem neuen Versuch, falls eine Quelle hakt.
+  if (similarFor !== trackId && !genreRetryAt && Date.now() >= mbPauseUntil) {
+    if (await loadSimilar(item)) similarFor = trackId;
   }
 }
 

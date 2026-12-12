@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
   <div id="backdrop" aria-hidden="true"></div>
@@ -53,6 +53,7 @@
           <section id="similar" hidden>
             <h3>Ähnliche Künstler</h3>
             <ul id="similar-list"></ul>
+            <p id="similar-empty" class="muted" hidden>Zu diesem Künstler kennt ListenBrainz noch keine ähnlichen Künstler.</p>
             <p class="muted small">Quelle: ListenBrainz</p>
           </section>
         </div>
@@ -75,7 +76,7 @@
   </dialog>
 
   <!-- ?v= bei jeder Änderung an CSS/JS erhöhen, damit Handy-Apps nicht die alte Version aus dem Cache nehmen -->
-  <script src="config.js?v=7"></script>
-  <script src="app.js?v=7"></script>
+  <script src="config.js?v=8"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
