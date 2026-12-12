@@ -9,3 +9,6 @@ Thumbs.db
 .env.*
 *.local
 secrets*
+
+# Testausgabe
+tests/screenshot-*.png

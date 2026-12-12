@@ -72,7 +72,8 @@ GitHub Pages aktualisiert die Seite nach etwa einer Minute.
 
 - Fragt alle 5 Sekunden `GET /v1/me/player/currently-playing` ab, aber nur, solange der Tab sichtbar ist. Beim Zurückkehren wird sofort aktualisiert.
 - Holt die Genres des ersten Künstlers einzeln über `GET /v1/artists/{id}` und merkt sie sich pro Künstler.
-- Liefert Spotify keine Genres (bei Apps im Development Mode seit 2026 der Normalfall), holt die App sie ohne API-Key von [MusicBrainz](https://musicbrainz.org). Unter den Genres steht, woher sie kommen.
+- Liefert Spotify keine Genres (bei Apps im Development Mode seit 2026 der Normalfall), sucht die App ohne API-Key bei [MusicBrainz](https://musicbrainz.org), und zwar für jeden Künstler des Songs. Findet sich dort nichts, nimmt sie das Genre des Songs aus der Apple-Music-Suche. Unter den Genres steht, woher sie kommen.
+- Antwortet eine Quelle gerade nicht, steht das unter den Genres, und die App versucht es nach 15 Sekunden von selbst erneut.
 - Erneuert den Zugang automatisch mit dem Refresh-Token, du musst dich also nicht ständig neu anmelden.
 - **Abmelden** löscht alle Tokens aus dem Browser.
 - Zeigt Hinweise, wenn nichts läuft, ein Podcast läuft oder keine Genres hinterlegt sind. Bei zu vielen Anfragen wartet sie so lange, wie Spotify es verlangt.
@@ -82,6 +83,16 @@ GitHub Pages aktualisiert die Seite nach etwa einer Minute.
 - **„INVALID_CLIENT: Invalid redirect URI“**: Die Redirect-URI in `config.js` und im Dashboard stimmen nicht exakt überein (oft fehlt das `/` am Ende).
 - **Fehler 403 nach dem Login**: Das Spotify-Konto ist im Dashboard nicht unter „User Management“ eingetragen, oder der App-Besitzer hat kein Premium.
 - **Änderungen erscheinen nicht**: Seite neu laden. GitHub Pages braucht nach dem Push etwa eine Minute.
+
+## Tests (optional, nur für Entwickler)
+
+`tests/app.test.js` prüft Login, Genres, Fehlerfälle und Polling gegen nachgebaute Antworten von Spotify, MusicBrainz und Apple. Dafür brauchst du Node.js und Playwright:
+
+```bash
+npm i -D playwright
+npx playwright install chromium
+node tests/app.test.js
+```
 
 ## Dateien
 

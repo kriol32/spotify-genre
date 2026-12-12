@@ -2,11 +2,10 @@
 
 const POLL_MS = 5000;
 const API = "https://api.spotify.com/v1";
-const MB = "https://musicbrainz.org/ws/2";
 const TOKEN_URL = "https://accounts.spotify.com/api/token";
 const AUTH_URL = "https://accounts.spotify.com/authorize";
 const STORE = { access: "sg_access_token", refresh: "sg_refresh_token", expires: "sg_expires_at",
-                verifier: "sg_pkce_verifier", state: "sg_pkce_state", genres: "sg_genre_cache_v2" };
+                verifier: "sg_pkce_verifier", state: "sg_pkce_state" };
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -128,62 +127,138 @@ async function api(path, retried = false) {
 }
 
 // ---------- Genres ----------
+//
+// Reihenfolge pro Song:
+//   1. Spotify (liefert Apps im Development Mode seit 2026 meist keine Genres mehr)
+//   2. MusicBrainz, für jeden Künstler des Songs nacheinander
+//   3. Apple Music (iTunes-Suche): Genre des Songs, z. B. „Hip-Hop/Rap“
+// Treffer werden 30 Tage gecacht, „nichts gefunden“ nur 1 Tag, Fehler gar nicht.
 
-// Genres pro Artist-ID, auch über Neuladen hinweg (sie ändern sich selten).
-// Eintrag: { genres: [...], source: "Spotify" | "MusicBrainz" | null }
-store.del("sg_genre_cache"); // alter Cache aus v1 enthielt nur leere Listen
+const MB = "https://musicbrainz.org/ws/2";
+const ITUNES = "https://itunes.apple.com/search";
+const DAY = 86_400_000;
+const GENRE_KEY = "sg_genre_cache_v3";
+for (const old of ["sg_genre_cache", "sg_genre_cache_v2"]) store.del(old);
+
 const genreCache = (() => {
-  try { return JSON.parse(store.get(STORE.genres)) || {}; } catch { return {}; }
+  try { return JSON.parse(store.get(GENRE_KEY)) || {}; } catch { return {}; }
 })();
 
-// MusicBrainz erlaubt höchstens 1 Anfrage pro Sekunde.
+function cached(key) {
+  const e = genreCache[key];
+  if (!e) return null;
+  const ttl = e.genres.length ? 30 * DAY : DAY;
+  return Date.now() - e.at < ttl ? e : null;
+}
+
+function remember(key, genres, source) {
+  genreCache[key] = { genres, source, at: Date.now() };
+  store.set(GENRE_KEY, JSON.stringify(genreCache));
+}
+
+class SourceDown extends Error {}
+
+async function getJson(url) {
+  let res;
+  try {
+    res = await fetch(url, { signal: AbortSignal.timeout?.(10_000) });
+  } catch {
+    throw new SourceDown("keine Verbindung");
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) throw new SourceDown(`Fehler ${res.status}`);
+  return res.json();
+}
+
+// MusicBrainz erlaubt höchstens 1 Anfrage pro Sekunde, sonst antwortet es mit 503.
 let mbNext = 0;
 async function mb(path) {
   const wait = mbNext - Date.now();
   mbNext = Math.max(Date.now(), mbNext) + 1100;
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  const res = await fetch(`${MB}${path}${path.includes("?") ? "&" : "?"}fmt=json`);
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`MusicBrainz-Fehler ${res.status}`);
-  return res.json();
+  return getJson(`${MB}${path}${path.includes("?") ? "&" : "?"}fmt=json`);
 }
 
-const norm = (s) => s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const norm = (s) => (s || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+  .toLowerCase().replace(/^the /, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+async function spotifyGenres(artist) {
+  try {
+    // Nur Einzelabfrage: „Get Several Artists“ gibt es seit Feb. 2026 nicht mehr.
+    const data = await api(`/artists/${encodeURIComponent(artist.id)}`);
+    return data?.genres || [];
+  } catch (err) {
+    if (err.authFailed) throw err;
+    return []; // Spotify-Genres sind nur ein Bonus, MusicBrainz versucht es danach
+  }
+}
 
 async function musicBrainzGenres(artist) {
-  // 1. Genau über den Spotify-Link, den MusicBrainz beim Künstler hinterlegt hat.
+  // Zuerst exakt über den Spotify-Link, den MusicBrainz beim Künstler hinterlegt hat.
   const link = await mb(`/url?resource=${encodeURIComponent(`https://open.spotify.com/artist/${artist.id}`)}&inc=artist-rels`);
   let mbid = link?.relations?.find((r) => r.artist)?.artist.id;
-  // 2. Sonst per Name, aber nur bei exakt gleichem Namen, damit kein falscher Künstler erscheint.
+  // Sonst per Name, aber nur bei gleichem Namen, damit kein falscher Künstler erscheint.
   if (!mbid && artist.name) {
-    const found = await mb(`/artist?query=${encodeURIComponent(`artist:"${artist.name.replace(/"/g, "")}"`)}&limit=5`);
+    const q = `artist:"${artist.name.replace(/["\\]/g, " ")}"`;
+    const found = await mb(`/artist?query=${encodeURIComponent(q)}&limit=5`);
     mbid = found?.artists?.find((a) => a.score >= 90 && norm(a.name) === norm(artist.name))?.id;
   }
   if (!mbid) return [];
   const info = await mb(`/artist/${mbid}?inc=genres`);
   return (info?.genres || [])
+    .filter((g) => g.count > 0)
     .sort((a, b) => b.count - a.count)
     .slice(0, 8)
     .map((g) => g.name);
 }
 
-async function getGenres(artist) {
-  if (!genreCache[artist.id]) {
-    // Nur Einzelabfrage: "Get Several Artists" gibt es seit Feb. 2026 nicht mehr.
-    const data = await api(`/artists/${encodeURIComponent(artist.id)}`);
-    // Seit 2026 liefert Spotify Apps im Development Mode meist keine Genres mehr.
-    let entry = { genres: data?.genres || [], source: "Spotify" };
-    if (!entry.genres.length) {
+async function appleGenres(item) {
+  const artist = item.artists?.[0]?.name || "";
+  const params = new URLSearchParams({ term: `${artist} ${item.name}`, entity: "song", limit: "10" });
+  const data = await getJson(`${ITUNES}?${params}`);
+  const hit = data?.results?.find((r) => norm(r.artistName).includes(norm(artist)) && r.primaryGenreName);
+  return hit ? [hit.primaryGenreName] : [];
+}
+
+// Liefert { genres, source, error }. error heißt: Quelle nicht erreichbar, bald neu versuchen.
+async function findGenres(item) {
+  let error = null;
+  const artists = (item.artists || []).filter((a) => a.id).slice(0, 3);
+
+  for (const artist of artists) {
+    const hit = cached(artist.id);
+    if (hit) {
+      if (hit.genres.length) return hit;
+      continue;
+    }
+    let genres = await spotifyGenres(artist);
+    let source = "Spotify";
+    if (!genres.length) {
       try {
-        entry = { genres: await musicBrainzGenres(artist), source: "MusicBrainz" };
-      } catch {
-        return { genres: [], source: null }; // MusicBrainz nicht erreichbar: nicht cachen, später neu versuchen
+        genres = await musicBrainzGenres(artist);
+        source = "MusicBrainz";
+      } catch (err) {
+        if (!(err instanceof SourceDown)) throw err;
+        error = `MusicBrainz nicht erreichbar (${err.message})`;
+        continue; // nicht cachen
       }
     }
-    genreCache[artist.id] = entry;
-    store.set(STORE.genres, JSON.stringify(genreCache));
+    remember(artist.id, genres, source);
+    if (genres.length) return { genres, source };
   }
-  return genreCache[artist.id];
+
+  const trackKey = `track:${item.id || item.uri}`;
+  const hit = cached(trackKey);
+  if (hit) return hit.genres.length || !error ? hit : { ...hit, error };
+  try {
+    const genres = await appleGenres(item);
+    remember(trackKey, genres, "Apple Music");
+    if (genres.length) return { genres, source: "Apple Music" };
+  } catch (err) {
+    if (!(err instanceof SourceDown)) throw err;
+    error ??= `Apple Music nicht erreichbar (${err.message})`;
+  }
+  return { genres: [], source: null, error };
 }
 
 // ---------- Anzeige ----------
@@ -204,15 +279,18 @@ function showStatus(msg) {
   progress = null;
   $("status").textContent = msg;
   lastKey = null;
+  genresFor = null;
+  genreRetryAt = 0;
 }
 
-function renderGenres({ genres, source }) {
+function renderGenres({ genres, source, error }) {
   const list = $("genres");
   list.replaceChildren();
-  $("genre-source").textContent = genres.length && source ? `Genres laut ${source}` : "";
+  $("genre-source").textContent = error ? `${error}, neuer Versuch gleich.`
+    : genres.length ? `Genres laut ${source}` : "";
   if (!genres.length) {
     const li = document.createElement("li");
-    li.textContent = "Keine Genres hinterlegt";
+    li.textContent = genres === LOADING ? "Suche Genres …" : "Keine Genres hinterlegt";
     list.append(li);
     return;
   }
@@ -225,6 +303,9 @@ function renderGenres({ genres, source }) {
 }
 
 let lastKey = null; // verhindert unnötiges Neuzeichnen und Flackern
+const LOADING = [];
+let genresFor = null; // Song, dessen Genres gerade angezeigt werden
+let genreRetryAt = 0; // > 0: letzte Suche scheiterte an einer Quelle, ab dann neu versuchen
 
 // Fortschritt: Spotify liefert ihn nur alle 5 s, dazwischen rechnen wir lokal weiter.
 let progress = null;
@@ -270,34 +351,34 @@ async function update() {
     : null;
   renderProgress();
 
-  const key = `${item.id || item.uri}|${data.is_playing}`;
-  if (key === lastKey) return;
-
-  const artist = item.artists?.[0];
-  $("title").textContent = item.name || "Unbekannter Titel";
-  $("artist").textContent = (item.artists || []).map((a) => a.name).join(", ") || "Unbekannter Künstler";
-  $("paused").hidden = data.is_playing !== false;
-  const img = item.album?.images?.[0]?.url;
-  if (img) $("cover").src = img; else $("cover").removeAttribute("src");
-  $("cover").alt = item.album?.name ? `Cover von ${item.album.name}` : "";
-  setLink("open-track", item.external_urls?.spotify);
-  setLink("open-artist", artist?.external_urls?.spotify);
-
-  $("status").textContent = "";
-  $("track").hidden = false;
-  lastKey = key;
-
-  // Lokale Dateien haben keine Artist-ID.
-  if (!artist?.id) return renderGenres({ genres: [] });
-  if (!genreCache[artist.id]) {
-    $("genres").replaceChildren(Object.assign(document.createElement("li"), { textContent: "Suche Genres …" }));
-    $("genre-source").textContent = "";
+  const trackId = item.id || item.uri;
+  const key = `${trackId}|${data.is_playing}`;
+  if (key !== lastKey) {
+    const artist = item.artists?.[0];
+    $("title").textContent = item.name || "Unbekannter Titel";
+    $("artist").textContent = (item.artists || []).map((a) => a.name).join(", ") || "Unbekannter Künstler";
+    $("paused").hidden = data.is_playing !== false;
+    const img = item.album?.images?.[0]?.url;
+    if (img) $("cover").src = img; else $("cover").removeAttribute("src");
+    $("cover").alt = item.album?.name ? `Cover von ${item.album.name}` : "";
+    setLink("open-track", item.external_urls?.spotify);
+    setLink("open-artist", artist?.external_urls?.spotify);
+    $("status").textContent = "";
+    $("track").hidden = false;
+    lastKey = key;
   }
+
+  const retry = genreRetryAt && Date.now() >= genreRetryAt;
+  if (genresFor === trackId && !retry) return;
+  if (genresFor !== trackId) renderGenres({ genres: LOADING });
+  genresFor = trackId;
+  genreRetryAt = 0;
   try {
-    const result = await getGenres(artist);
-    if (lastKey === key) renderGenres(result);
+    const result = await findGenres(item);
+    renderGenres(result);
+    if (result.error) genreRetryAt = Date.now() + 15_000;
   } catch (err) {
-    lastKey = null; // beim nächsten Durchlauf neu versuchen
+    genresFor = null; // z. B. Anmeldung abgelaufen: beim nächsten Mal komplett neu
     throw err;
   }
 }
@@ -338,6 +419,9 @@ function logout() {
   clearTimeout(timer);
   timer = null;
   clearTokens();
+  // Abmelden setzt auch den Genre-Cache zurück.
+  store.del(GENRE_KEY);
+  for (const k of Object.keys(genreCache)) delete genreCache[k];
   showStatus("");
   show("login");
 }
