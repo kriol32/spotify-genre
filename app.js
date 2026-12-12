@@ -5,7 +5,7 @@ const API = "https://api.spotify.com/v1";
 const TOKEN_URL = "https://accounts.spotify.com/api/token";
 const AUTH_URL = "https://accounts.spotify.com/authorize";
 const STORE = { access: "sg_access_token", refresh: "sg_refresh_token", expires: "sg_expires_at",
-                verifier: "sg_pkce_verifier", state: "sg_pkce_state" };
+                verifier: "sg_pkce_verifier", state: "sg_pkce_state", scope: "sg_scope" };
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -50,10 +50,11 @@ function saveTokens(data) {
   // Spotify schickt nicht immer einen neuen Refresh-Token mit, dann den alten behalten.
   if (data.refresh_token) store.set(STORE.refresh, data.refresh_token);
   store.set(STORE.expires, String(Date.now() + data.expires_in * 1000));
+  if (data.scope) store.set(STORE.scope, data.scope);
 }
 
 function clearTokens() {
-  for (const k of [STORE.access, STORE.refresh, STORE.expires, STORE.verifier, STORE.state]) store.del(k);
+  for (const k of Object.values(STORE)) store.del(k);
 }
 
 async function tokenRequest(body) {
@@ -109,11 +110,11 @@ class RateLimited extends Error {
   constructor(seconds) { super(`Zu viele Anfragen, neuer Versuch in ${seconds} s`); this.seconds = seconds; }
 }
 
-async function api(path, retried = false) {
+async function api(path, method = "GET", retried = false) {
   if (Number(store.get(STORE.expires)) - Date.now() < 60_000) await refreshToken();
-  const res = await fetch(API + path, { headers: { Authorization: `Bearer ${store.get(STORE.access)}` } });
+  const res = await fetch(API + path, { method, headers: { Authorization: `Bearer ${store.get(STORE.access)}` } });
 
-  if (res.status === 401 && !retried) { await refreshToken(); return api(path, true); }
+  if (res.status === 401 && !retried) { await refreshToken(); return api(path, method, true); }
   // Retry-After ist nur lesbar, wenn Spotify den Header per CORS freigibt, sonst 30 s Pause.
   if (res.status === 429) throw new RateLimited(Number(res.headers.get("Retry-After")) || 30);
   if (res.status === 204) return null;
@@ -281,6 +282,159 @@ async function findGenres(item) {
   return { genres: [], source: null, error };
 }
 
+// ---------- Ähnliche Künstler (ListenBrainz, ohne API-Key) ----------
+// Spotifys „Related Artists“ ist für neue Apps gesperrt, daher die freie ListenBrainz-Ähnlichkeit.
+
+const LB_SIMILAR = "https://labs.api.listenbrainz.org/similar-artists/json";
+const LB_ALGORITHM = "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30";
+const SIMILAR_KEY = "sg_similar_v1";
+const similarCache = (() => {
+  try { return JSON.parse(store.get(SIMILAR_KEY)) || {}; } catch { return {}; }
+})();
+
+async function similarArtists(mbid) {
+  const hit = similarCache[mbid];
+  if (hit && Date.now() - hit.at < 7 * DAY) return hit.list;
+  const params = new URLSearchParams({ artist_mbids: mbid, algorithm: LB_ALGORITHM });
+  const data = await getJson(`${LB_SIMILAR}?${params}`);
+  const list = (Array.isArray(data) ? data : [])
+    .filter((a) => a.name && a.artist_mbid !== mbid)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6)
+    .map((a) => a.name);
+  similarCache[mbid] = { list, at: Date.now() };
+  store.set(SIMILAR_KEY, JSON.stringify(similarCache));
+  return list;
+}
+
+async function loadSimilar(item) {
+  const mbid = (item.artists || []).map((a) => genreCache[a.id]?.mbid).find(Boolean);
+  let list = [];
+  try {
+    if (mbid) list = await similarArtists(mbid);
+  } catch {
+    // Nur ein Extra: bei Fehlern den Bereich einfach ausblenden.
+  }
+  const own = new Set((item.artists || []).map((a) => norm(a.name)));
+  list = list.filter((name) => !own.has(norm(name)));
+  $("similar-list").replaceChildren(...list.map((name) => {
+    const a = document.createElement("a");
+    a.href = `https://open.spotify.com/search/${encodeURIComponent(name)}`;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.textContent = name;
+    const li = document.createElement("li");
+    li.append(a);
+    return li;
+  }));
+  $("similar").hidden = !list.length;
+}
+
+// ---------- Genre-Erklärung (Wikipedia + Wikidata, ohne API-Key) ----------
+
+const INFO_KEY = "sg_genre_info_v1";
+const infoCache = (() => {
+  try { return JSON.parse(store.get(INFO_KEY)) || {}; } catch { return {}; }
+})();
+
+const wiki = (lang, params) => getJson(`https://${lang}.wikipedia.org/w/api.php?${new URLSearchParams({ action: "query", format: "json", origin: "*", redirects: "1", ...params })}`);
+const wikidata = (params) => getJson(`https://www.wikidata.org/w/api.php?${new URLSearchParams({ action: "wbgetentities", format: "json", origin: "*", ...params })}`);
+const EXTRACT = { prop: "extracts|info", exintro: "1", explaintext: "1", exsentences: "3", inprop: "url" };
+const MUSIC_GENRE = "Q188451"; // „Musikrichtung“ an sich ist kein hilfreicher Tipp
+
+async function genreInfo(name) {
+  const key = name.toLowerCase();
+  if (infoCache[key]) return infoCache[key];
+
+  // Englische Wikipedia findet die (meist englischen) Genre-Namen am besten.
+  const en = await wiki("en", {
+    ...EXTRACT, generator: "search", gsrsearch: `${name} music genre`, gsrlimit: "1",
+    prop: "extracts|info|pageprops|langlinks", ppprop: "wikibase_item", lllang: "de",
+  });
+  const page = Object.values(en?.query?.pages || {})[0];
+  if (!page) return { title: name, text: null, url: null, related: [] };
+
+  let info = { title: page.title, text: page.extract, url: page.fullurl, related: [] };
+  const deTitle = page.langlinks?.[0]?.["*"];
+  if (deTitle) {
+    const de = Object.values((await wiki("de", { ...EXTRACT, titles: deTitle }))?.query?.pages || {})[0];
+    if (de?.extract) info = { ...info, title: de.title, text: de.extract, url: de.fullurl };
+  }
+
+  // Verwandte Genres: übergeordnete Genres, Einflüsse und daraus entstandene Genres.
+  const qid = page.pageprops?.wikibase_item;
+  if (qid) {
+    const claims = (await wikidata({ ids: qid, props: "claims" }))?.entities?.[qid]?.claims || {};
+    const ids = [...new Set(["P279", "P737", "P4969"]
+      .flatMap((p) => claims[p] || [])
+      .map((c) => c.mainsnak?.datavalue?.value?.id)
+      .filter((id) => id && id !== MUSIC_GENRE))].slice(0, 8);
+    if (ids.length) {
+      const labels = (await wikidata({ ids: ids.join("|"), props: "labels", languages: "de|en" }))?.entities || {};
+      info.related = ids.map((id) => labels[id]?.labels?.de?.value || labels[id]?.labels?.en?.value).filter(Boolean);
+    }
+  }
+  infoCache[key] = info;
+  store.set(INFO_KEY, JSON.stringify(infoCache));
+  return info;
+}
+
+let openGenreName = null;
+async function openGenre(name) {
+  openGenreName = name;
+  $("gd-title").textContent = name;
+  $("gd-text").textContent = "Lade Beschreibung …";
+  $("gd-link").hidden = true;
+  $("gd-related-box").hidden = true;
+  if (!$("genre-dialog").open) $("genre-dialog").showModal();
+  let info;
+  try {
+    info = await genreInfo(name);
+  } catch {
+    info = { title: name, text: "Wikipedia ist gerade nicht erreichbar. Bitte später noch einmal antippen.", url: null, related: [] };
+  }
+  if (openGenreName !== name) return; // inzwischen ein anderes Genre angetippt
+  $("gd-title").textContent = info.title;
+  $("gd-text").textContent = info.text || "Zu diesem Genre gibt es keine Beschreibung.";
+  if (info.url?.startsWith("https://")) { $("gd-link").href = info.url; $("gd-link").hidden = false; }
+  $("gd-related").replaceChildren(...info.related.map(genreChip));
+  $("gd-related-box").hidden = !info.related.length;
+}
+
+function genreChip(name) {
+  const li = document.createElement("li");
+  li.className = "tag";
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = name;
+  b.addEventListener("click", () => openGenre(name));
+  li.append(b);
+  return li;
+}
+
+// ---------- Steuerung (Spotify Premium) ----------
+
+const CONTROL = {
+  prev: ["POST", "/me/player/previous"],
+  next: ["POST", "/me/player/next"],
+  play: ["PUT", "/me/player/play"],
+  pause: ["PUT", "/me/player/pause"],
+};
+
+async function control(action) {
+  if (!(store.get(STORE.scope) || "").includes("user-modify-playback-state")) {
+    return showError("Für die Steuerung bitte einmal abmelden und neu anmelden, damit Spotify sie freigibt.");
+  }
+  try {
+    await api(CONTROL[action][1], CONTROL[action][0]);
+    showError("");
+  } catch (err) {
+    if (err.authFailed) throw err;
+    return showError(`Steuerung nicht möglich: ${err.message}`);
+  }
+  setTimeout(tick, 400); // gleich den neuen Stand zeigen
+}
+
 // ---------- Anzeige ----------
 
 function show(view) {
@@ -300,6 +454,8 @@ function showStatus(msg) {
   $("status").textContent = msg;
   lastKey = null;
   genresFor = null;
+  $("backdrop").classList.remove("on");
+  $("similar").hidden = true;
   genreRetryAt = 0;
 }
 
@@ -314,12 +470,7 @@ function renderGenres({ genres, source, error }) {
     list.append(li);
     return;
   }
-  for (const g of genres) {
-    const li = document.createElement("li");
-    li.className = "tag";
-    li.textContent = g;
-    list.append(li);
-  }
+  list.append(...genres.map(genreChip));
 }
 
 let lastKey = null; // verhindert unnötiges Neuzeichnen und Flackern
@@ -377,9 +528,15 @@ async function update() {
     const artist = item.artists?.[0];
     $("title").textContent = item.name || "Unbekannter Titel";
     $("artist").textContent = (item.artists || []).map((a) => a.name).join(", ") || "Unbekannter Künstler";
-    $("paused").hidden = data.is_playing !== false;
+    const playing = data.is_playing !== false;
+    $("paused").hidden = playing;
+    $("playpause").textContent = playing ? "⏸\uFE0E" : "▶\uFE0E";
+    $("playpause").setAttribute("aria-label", playing ? "Pause" : "Abspielen");
+    $("playpause").dataset.action = playing ? "pause" : "play";
     const img = item.album?.images?.[0]?.url;
     if (img) $("cover").src = img; else $("cover").removeAttribute("src");
+    $("backdrop").style.backgroundImage = img ? `url(${JSON.stringify(img)})` : "";
+    $("backdrop").classList.toggle("on", Boolean(img));
     $("cover").alt = item.album?.name ? `Cover von ${item.album.name}` : "";
     setLink("open-track", item.external_urls?.spotify);
     setLink("open-artist", artist?.external_urls?.spotify);
@@ -397,6 +554,7 @@ async function update() {
     const result = await findGenres(item);
     renderGenres(result);
     if (result.error) genreRetryAt = Math.max(Date.now() + 15_000, mbPauseUntil);
+    else await loadSimilar(item);
   } catch (err) {
     genresFor = null; // z. B. Anmeldung abgelaufen: beim nächsten Mal komplett neu
     throw err;
@@ -440,8 +598,10 @@ function logout() {
   timer = null;
   clearTokens();
   // Abmelden setzt auch den Genre-Cache zurück.
-  store.del(GENRE_KEY);
-  for (const k of Object.keys(genreCache)) delete genreCache[k];
+  for (const [key, cache] of [[GENRE_KEY, genreCache], [SIMILAR_KEY, similarCache], [INFO_KEY, infoCache]]) {
+    store.del(key);
+    for (const k of Object.keys(cache)) delete cache[k];
+  }
   showStatus("");
   show("login");
 }
@@ -450,6 +610,12 @@ function logout() {
 
 $("login").addEventListener("click", () => login().catch((e) => showError(e.message)));
 $("logout").addEventListener("click", () => { logout(); showError(""); });
+for (const id of ["prev", "next", "playpause"]) {
+  $(id).addEventListener("click", (e) => {
+    const action = id === "playpause" ? e.currentTarget.dataset.action || "pause" : id;
+    control(action).catch(() => { logout(); showError("Sitzung abgelaufen, bitte neu anmelden."); });
+  });
+}
 
 (async () => {
   try {

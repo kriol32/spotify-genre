@@ -12,7 +12,7 @@ const ROOT = path.join(__dirname, "..");
 const PORT = 8765;
 const BASE = `http://localhost:${PORT}/spotify-genre/`;
 const CLIENT_ID = "ca9c8f470b6f41209aab02b76c8fff46";
-const COVER = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><rect width="9" height="9" fill="#a33"/></svg>');
+const COVER = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#c0392b"/><circle cx="5" cy="5" r="3" fill="#f5b041"/></svg>');
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".svg": "image/svg+xml" };
 
 // Statischer Server, der die App wie GitHub Pages unter /spotify-genre/ ausliefert.
@@ -50,14 +50,14 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
 
-  const S = { mode: "track", track: "t1", mbDown: false, appleDown: false, spotifyArtist500: false };
-  const calls = { cp: [], artist: 0, refresh: 0, mb: [], apple: 0 };
+  const S = { mode: "track", track: "t1", mbDown: false, appleDown: false, spotifyArtist500: false, controlFail: false };
+  const calls = { cp: [], artist: 0, refresh: 0, mb: [], apple: 0, lb: 0, wiki: [], control: [] };
   let challenge;
 
   await ctx.route("https://accounts.spotify.com/authorize*", (r) => {
     const u = new URL(r.request().url());
     assert.equal(u.searchParams.get("client_id"), CLIENT_ID);
-    assert.equal(u.searchParams.get("scope"), "user-read-currently-playing");
+    assert.equal(u.searchParams.get("scope"), "user-read-currently-playing user-modify-playback-state");
     assert.equal(u.searchParams.get("code_challenge_method"), "S256");
     assert.equal(u.searchParams.get("redirect_uri"), "https://kriol32.github.io/spotify-genre/");
     challenge = u.searchParams.get("code_challenge");
@@ -72,7 +72,7 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
       assert.equal(crypto.createHash("sha256").update(b.get("code_verifier")).digest("base64url"), challenge, "PKCE");
     } else { assert.equal(b.get("refresh_token"), "RT"); calls.refresh++; }
     tokenN++;
-    r.fulfill({ json: { access_token: `AT${tokenN}`, refresh_token: b.get("grant_type") === "authorization_code" ? "RT" : undefined, expires_in: 3600 } });
+    r.fulfill({ json: { access_token: `AT${tokenN}`, refresh_token: b.get("grant_type") === "authorization_code" ? "RT" : undefined, expires_in: 3600, scope: "user-read-currently-playing user-modify-playback-state" } });
   });
   await ctx.route("https://api.spotify.com/v1/**", (r) => {
     const url = r.request().url();
@@ -81,6 +81,14 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
       calls.artist++;
       if (S.spotifyArtist500) return r.fulfill({ status: 500, json: { error: { status: 500, message: "kaputt" } } });
       return r.fulfill({ json: artistObj(url.split("/artists/")[1]) }); // Dev Mode 2026: kein genres-Feld
+    }
+    if (r.request().method() !== "GET") {
+      calls.control.push(`${r.request().method()} ${new URL(url).pathname}`);
+      if (S.controlFail) return r.fulfill({ status: 403, json: { error: { status: 403, message: "Player command failed: Premium required" } } });
+      if (url.endsWith("/pause")) S.mode = "paused";
+      if (url.endsWith("/play")) S.mode = "track";
+      if (url.endsWith("/next")) S.track = "t2";
+      return r.fulfill({ status: 204 });
     }
     calls.cp.push([Date.now(), S.mode]);
     const m = S.mode;
@@ -125,6 +133,40 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     r.fulfill({ json: { resultCount: results.length, results }, headers: { "Access-Control-Allow-Origin": "*" } });
   });
 
+  await ctx.route("https://labs.api.listenbrainz.org/**", (r) => {
+    calls.lb++;
+    const u = new URL(r.request().url());
+    assert.equal(u.pathname, "/similar-artists/json");
+    assert(u.searchParams.get("algorithm"));
+    const mbid = u.searchParams.get("artist_mbids");
+    r.fulfill({ json: mbid === "M1" ? [
+      { artist_mbid: "S2", name: "Zweite Band", score: 500, reference_mbid: "M1" },
+      { artist_mbid: "S1", name: "Erste Band", score: 900, reference_mbid: "M1" },
+      { artist_mbid: "M2", name: "Feature Gast", score: 800, reference_mbid: "M1" }, // schon im Song: ausblenden
+    ] : [], headers: { "Access-Control-Allow-Origin": "*" } });
+  });
+  await ctx.route(/https:\/\/(en|de)\.wikipedia\.org\/.*/, (r) => {
+    const u = new URL(r.request().url());
+    calls.wiki.push(u.host);
+    assert.equal(u.searchParams.get("origin"), "*");
+    if (u.host.startsWith("en")) {
+      assert.equal(u.searchParams.get("gsrsearch"), "indie rock music genre");
+      return r.fulfill({ json: { query: { pages: { 1: { title: "Indie rock", extract: "English text.", fullurl: "https://en.wikipedia.org/wiki/Indie_rock", pageprops: { wikibase_item: "Q11365" }, langlinks: [{ lang: "de", "*": "Indie-Rock" }] } } } } });
+    }
+    assert.equal(u.searchParams.get("titles"), "Indie-Rock");
+    r.fulfill({ json: { query: { pages: { 2: { title: "Indie-Rock", extract: "Indie-Rock ist eine Stilrichtung der Rockmusik.", fullurl: "https://de.wikipedia.org/wiki/Indie-Rock" } } } } });
+  });
+  await ctx.route("https://www.wikidata.org/**", (r) => {
+    const u = new URL(r.request().url());
+    calls.wiki.push("wikidata");
+    if (u.searchParams.get("props") === "claims") {
+      const c = (id) => ({ mainsnak: { datavalue: { value: { id } } } });
+      return r.fulfill({ json: { entities: { Q11365: { claims: { P279: [c("Q11399"), c("Q188451")], P737: [c("Q1298934")] } } } } });
+    }
+    assert.equal(u.searchParams.get("ids"), "Q11399|Q1298934");
+    r.fulfill({ json: { entities: { Q11399: { labels: { de: { value: "Rockmusik" } } }, Q1298934: { labels: { en: { value: "Punk rock" } } } } } });
+  });
+
   const tags = () => page.$$eval("#genres li", (l) => l.map((x) => x.textContent));
   const source = () => page.textContent("#genre-source");
   const waitTags = (expected, ms = 9000) => page.waitForFunction(
@@ -165,6 +207,32 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     assert.equal(await source(), "Genres laut MusicBrainz");
     const gaps = calls.mb.slice(1).map((c, i) => c[0] - calls.mb[i][0]);
     assert(gaps.every((g) => g >= 1000), `MusicBrainz max. 1 Anfrage/s: ${gaps}`);
+  });
+
+  await step("Hintergrund aus dem Cover", async () => {
+    assert(await page.$eval("#backdrop", (b) => b.classList.contains("on") && b.style.backgroundImage.startsWith('url("data:image/svg')));
+  });
+
+  await step("Ähnliche Künstler von ListenBrainz, ohne Künstler des Songs", async () => {
+    await page.waitForSelector("#similar:not([hidden])", { timeout: 5000 });
+    assert.deepEqual(await page.$$eval("#similar-list a", (l) => l.map((a) => a.textContent)), ["Erste Band", "Zweite Band"]);
+    assert.equal(await page.getAttribute("#similar-list a", "href"), "https://open.spotify.com/search/Erste%20Band");
+  });
+
+  await step("Genre antippen: deutsche Beschreibung und verwandte Genres", async () => {
+    await page.click("#genres button:text-is('indie rock')");
+    await page.waitForFunction(() => document.querySelector("#gd-text").textContent.startsWith("Indie-Rock ist"));
+    assert.equal(await page.textContent("#gd-title"), "Indie-Rock");
+    assert.equal(await page.getAttribute("#gd-link", "href"), "https://de.wikipedia.org/wiki/Indie-Rock");
+    assert.deepEqual(await page.$$eval("#gd-related button", (l) => l.map((b) => b.textContent)), ["Rockmusik", "Punk rock"]);
+    await page.screenshot({ path: path.join(__dirname, "screenshot-genre.png") });
+    await page.click("dialog .close");
+    assert(!(await page.$eval("#genre-dialog", (d) => d.open)));
+    const n = calls.wiki.length;
+    await page.click("#genres button:text-is('indie rock')");
+    await page.waitForFunction(() => document.querySelector("#gd-title").textContent === "Indie-Rock");
+    assert.equal(calls.wiki.length, n, "Beschreibung aus dem Cache");
+    await page.keyboard.press("Escape");
   });
 
   await step("Cache: kein zweiter Abruf für denselben Song", async () => {
@@ -230,16 +298,39 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     await waitTags(["indie rock", "modern rock", "garage rock"], 15000);
   });
 
-  await step("Pause wird angezeigt", async () => {
-    S.mode = "paused";
-    await page.waitForSelector("#paused:not([hidden])", { timeout: 7000 });
-    S.mode = "track";
+  await step("Steuerung: Pause, Abspielen, Weiter", async () => {
+    await page.click("#playpause");
+    await page.waitForSelector("#paused:not([hidden])", { timeout: 3000 });
+    assert.equal(await page.getAttribute("#playpause", "aria-label"), "Abspielen");
+    await page.click("#playpause");
+    await page.waitForSelector("#paused", { state: "hidden", timeout: 3000 });
+    await page.click("#next");
+    await page.waitForFunction(() => document.querySelector("#title").textContent === "Feature Song", null, { timeout: 3000 });
+    await page.click("#prev");
+    assert.deepEqual(calls.control, ["PUT /v1/me/player/pause", "PUT /v1/me/player/play", "POST /v1/me/player/next", "POST /v1/me/player/previous"]);
+    S.track = "t1";
+  });
+
+  await step("Steuerung ohne Premium: Fehlermeldung, kein Absturz", async () => {
+    S.controlFail = true;
+    await page.click("#next");
+    await page.waitForFunction(() => /Premium required/.test(document.querySelector("#error").textContent), null, { timeout: 3000 });
+    S.controlFail = false;
+  });
+
+  await step("Alte Anmeldung ohne Steuerungs-Recht: Hinweis zum Neuanmelden", async () => {
+    await page.evaluate(() => localStorage.setItem("sg_scope", "user-read-currently-playing"));
+    const n = calls.control.length;
+    await page.click("#next");
+    assert.match(await page.textContent("#error"), /abmelden und neu anmelden/);
+    assert.equal(calls.control.length, n);
+    await page.evaluate(() => localStorage.setItem("sg_scope", "user-read-currently-playing user-modify-playback-state"));
   });
 
   await step("401: Token wird erneuert, kein Fehler", async () => {
     S.mode = "401";
     await page.evaluate(() => { localStorage.sg_access_token = "AT1"; });
-    await page.waitForTimeout(5500);
+    for (let t = 0; t < 30 && calls.refresh < 1; t++) await page.waitForTimeout(500);
     assert(calls.refresh >= 1);
     assert(await page.isHidden("#error"));
   });
@@ -293,7 +384,10 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     await page.waitForSelector("#track:not([hidden])");
   });
 
-  await step("Screenshot Handy", () => page.screenshot({ path: path.join(__dirname, "screenshot-mobile.png"), fullPage: true }));
+  await step("Screenshot Handy", async () => {
+    await page.waitForSelector("#similar:not([hidden])", { timeout: 8000 });
+    await page.screenshot({ path: path.join(__dirname, "screenshot-mobile.png"), fullPage: true });
+  });
 
   await step("Abmelden löscht Tokens und Genre-Cache", async () => {
     await page.click("#logout");

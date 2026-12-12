@@ -13,9 +13,10 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
+  <div id="backdrop" aria-hidden="true"></div>
   <main>
     <header>
       <h1>Spotify Genre</h1>
@@ -30,19 +31,31 @@
     <section id="player-view" hidden>
       <div id="track" hidden>
         <img id="cover" alt="" width="640" height="640">
-        <p id="paused" class="muted" hidden>Pausiert</p>
-        <h2 id="title"></h2>
-        <p id="artist"></p>
-        <div id="progress" hidden>
-          <div class="bar"><div id="bar-fill"></div></div>
-          <div class="times"><span id="elapsed"></span><span id="remaining"></span></div>
+        <div class="info">
+          <p id="paused" class="muted" hidden>Pausiert</p>
+          <h2 id="title"></h2>
+          <p id="artist"></p>
+          <div id="progress" hidden>
+            <div class="bar"><div id="bar-fill"></div></div>
+            <div class="times"><span id="elapsed"></span><span id="remaining"></span></div>
+          </div>
+          <div class="controls">
+            <button id="prev" class="ctl" aria-label="Vorheriger Song">⏮&#xFE0E;</button>
+            <button id="playpause" class="ctl big" aria-label="Pause">⏸&#xFE0E;</button>
+            <button id="next" class="ctl" aria-label="Nächster Song">⏭&#xFE0E;</button>
+          </div>
+          <ul id="genres" aria-label="Genres"></ul>
+          <p id="genre-source" class="muted small"></p>
+          <p class="links">
+            <a id="open-track" target="_blank" rel="noopener">Song in Spotify öffnen</a>
+            <a id="open-artist" target="_blank" rel="noopener">Künstler in Spotify öffnen</a>
+          </p>
+          <section id="similar" hidden>
+            <h3>Ähnliche Künstler</h3>
+            <ul id="similar-list"></ul>
+            <p class="muted small">Quelle: ListenBrainz</p>
+          </section>
         </div>
-        <ul id="genres" aria-label="Genres"></ul>
-        <p id="genre-source" class="muted small"></p>
-        <p class="links">
-          <a id="open-track" target="_blank" rel="noopener">Song in Spotify öffnen</a>
-          <a id="open-artist" target="_blank" rel="noopener">Künstler in Spotify öffnen</a>
-        </p>
       </div>
       <p id="status" class="status" role="status"></p>
     </section>
@@ -50,8 +63,19 @@
     <p id="error" class="error" role="alert" hidden></p>
   </main>
 
+  <dialog id="genre-dialog" aria-labelledby="gd-title">
+    <form method="dialog"><button class="close" aria-label="Schließen">✕</button></form>
+    <h3 id="gd-title"></h3>
+    <p id="gd-text"></p>
+    <p><a id="gd-link" target="_blank" rel="noopener" hidden>Mehr auf Wikipedia</a></p>
+    <div id="gd-related-box" hidden>
+      <h4>Verwandte Genres</h4>
+      <ul id="gd-related" class="chips"></ul>
+    </div>
+  </dialog>
+
   <!-- ?v= bei jeder Änderung an CSS/JS erhöhen, damit Handy-Apps nicht die alte Version aus dem Cache nehmen -->
-  <script src="config.js?v=5"></script>
-  <script src="app.js?v=5"></script>
+  <script src="config.js?v=6"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>
