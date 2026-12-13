@@ -313,7 +313,7 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     assert.equal(await page.$$eval("#lyrics-lines button", (l) => l.length), 0);
   });
 
-  await step("Apple Music als letzte Quelle", async () => {
+  await step("Apple Music kennt den Song, MusicBrainz kennt den Künstler nicht", async () => {
     S.track = "t5";
     await waitTags(["Hip-Hop/Rap"]);
     assert.equal(await source(), "Genres laut Apple Music");
@@ -340,16 +340,28 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.sg_genre_cache_v3).a1.mbid), "M1");
   });
 
-  await step("MusicBrainz kurz down, Genres von Apple: ähnliche Künstler kommen nach", async () => {
+  await step("Apple Music zuerst: MusicBrainz nur noch für ähnliche Künstler", async () => {
     await page.evaluate(() => { localStorage.removeItem("sg_genre_cache_v3"); localStorage.removeItem("sg_similar_v1"); location.reload(); });
     S.track = "t1"; S.mbDown = true; S.appleForT1 = true;
+    const mbStart = calls.mb.length;
     await waitTags(["Alternative"], 15000);
+    assert.equal(await source(), "Genres laut Apple Music");
     assert(await page.isHidden("#similar"));
     S.mbDown = false;
     await page.waitForSelector("#similar:not([hidden])", { timeout: 60000 });
-    // Sobald MusicBrainz wieder antwortet, ersetzen dessen Genres die von Apple.
-    await waitTags(["indie rock", "modern rock", "garage rock"], 60000);
+    await waitTags(["Alternative"]);
+    assert(!calls.mb.slice(mbStart).some((c) => c[1] === "/ws/2/artist/M1"), "keine MusicBrainz-Genres abgefragt");
+    S.appleForT1 = false;
+  });
+
+  await step("Apple down: MusicBrainz springt ein, danach ersetzt Apple die Genres", async () => {
+    await page.evaluate(() => { localStorage.removeItem("sg_genre_cache_v3"); location.reload(); });
+    S.track = "t1"; S.appleDown = true; S.appleForT1 = true;
+    await waitTags(["indie rock", "modern rock", "garage rock"], 15000);
     assert.equal(await source(), "Genres laut MusicBrainz");
+    S.appleDown = false;
+    await waitTags(["Alternative"], 40000);
+    assert.equal(await source(), "Genres laut Apple Music");
     S.appleForT1 = false;
   });
 

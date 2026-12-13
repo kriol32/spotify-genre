@@ -72,7 +72,7 @@ GitHub Pages aktualisiert die Seite nach etwa einer Minute.
 
 - Fragt alle 5 Sekunden `GET /v1/me/player/currently-playing` ab, aber nur, solange der Tab sichtbar ist. Beim Zurückkehren wird sofort aktualisiert.
 - Holt die Genres des ersten Künstlers einzeln über `GET /v1/artists/{id}` und merkt sie sich pro Künstler.
-- Liefert Spotify keine Genres (bei Apps im Development Mode seit 2026 der Normalfall), sucht die App ohne API-Key bei [MusicBrainz](https://musicbrainz.org), und zwar für jeden Künstler des Songs. Findet sich dort nichts, nimmt sie das Genre des Songs aus der Apple-Music-Suche. Unter den Genres steht, woher sie kommen.
+- Das Genre kommt zuerst aus der Apple-Music-Suche (Genre des Songs, ohne API-Key). Nur wenn Apple den Song nicht kennt oder nicht antwortet, fragt die App Spotify und danach [MusicBrainz](https://musicbrainz.org) für jeden Künstler des Songs (Spotify liefert Apps im Development Mode seit 2026 meist keine Genres). MusicBrainz bleibt außerdem nötig, um die ähnlichen Künstler zu finden. Unter den Genres steht, woher sie kommen.
 - Antwortet eine Quelle gerade nicht, steht das unter den Genres, und die App versucht es nach 15 Sekunden von selbst erneut.
 - Erneuert den Zugang automatisch mit dem Refresh-Token, du musst dich also nicht ständig neu anmelden.
 - **Abmelden** löscht alle Tokens aus dem Browser.

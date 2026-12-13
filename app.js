@@ -130,9 +130,10 @@ async function api(path, method = "GET", retried = false) {
 // ---------- Genres ----------
 //
 // Reihenfolge pro Song:
-//   1. Spotify (liefert Apps im Development Mode seit 2026 meist keine Genres mehr)
-//   2. MusicBrainz, für jeden Künstler des Songs nacheinander
-//   3. Apple Music (iTunes-Suche): Genre des Songs, z. B. „Hip-Hop/Rap“
+//   1. Apple Music (iTunes-Suche): Genre des Songs, z. B. „Hip-Hop/Rap“
+//   2. Nur wenn Apple nichts findet oder hakt, für jeden Künstler nacheinander:
+//      Spotify (liefert Apps im Development Mode seit 2026 meist keine Genres mehr), dann MusicBrainz
+// Die MusicBrainz-ID braucht es trotzdem für „ähnliche Künstler“ (siehe artistMbid).
 // Treffer werden 30 Tage gecacht, „nichts gefunden“ nur 1 Tag, Fehler gar nicht.
 
 const MB = "https://musicbrainz.org/ws/2";
@@ -248,12 +249,27 @@ async function appleGenres(item) {
 // Liefert { genres, source, error }. error heißt: Quelle nicht erreichbar, bald neu versuchen.
 async function findGenres(item) {
   let error = null;
-  const artists = (item.artists || []).filter((a) => a.id).slice(0, 3);
+  const trackKey = `track:${item.id || item.uri}`;
+  let hit = cached(trackKey);
+  if (!hit) {
+    try {
+      hit = { genres: await appleGenres(item), source: "Apple Music" };
+      remember(trackKey, hit.genres, hit.source);
+    } catch (err) {
+      if (!(err instanceof SourceDown)) throw err;
+      error = `Apple Music nicht erreichbar (${err.message})`;
+    }
+  }
+  if (hit?.genres.length) return hit;
 
+  // Notfall: Apple kennt den Song nicht oder antwortet nicht.
+  // retry: Apple hakte nur. Später Apple noch einmal fragen, dessen Genre ersetzt dann dieses.
+  const appleDown = Boolean(error);
+  const artists = (item.artists || []).filter((a) => a.id).slice(0, 3);
   for (const artist of artists) {
     const hit = cached(artist.id);
     if (hit) {
-      if (hit.genres.length) return hit;
+      if (hit.genres.length) return { ...hit, retry: appleDown };
       continue;
     }
     let genres = await spotifyGenres(artist);
@@ -270,20 +286,7 @@ async function findGenres(item) {
       }
     }
     remember(artist.id, genres, source, mbid);
-    if (genres.length) return { genres, source };
-  }
-
-  const trackKey = `track:${item.id || item.uri}`;
-  const hit = cached(trackKey);
-  // retry: Apple sprang nur ein, weil MusicBrainz hakte. Später MusicBrainz noch einmal fragen.
-  if (hit) return hit.genres.length || !error ? { ...hit, retry: Boolean(error) } : { ...hit, error };
-  try {
-    const genres = await appleGenres(item);
-    remember(trackKey, genres, "Apple Music");
-    if (genres.length) return { genres, source: "Apple Music", retry: Boolean(error) };
-  } catch (err) {
-    if (!(err instanceof SourceDown)) throw err;
-    error ??= `Apple Music nicht erreichbar (${err.message})`;
+    if (genres.length) return { genres, source, retry: appleDown };
   }
   return { genres: [], source: null, error };
 }
