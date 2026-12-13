@@ -554,6 +554,7 @@ function renderProgress() {
   const pct = `${(elapsed / progress.duration) * 100}%`;
   $("bar-fill").style.width = pct;
   $("bar-knob").style.left = pct;
+  $("bar-knob").dataset.time = formatTime(elapsed);
   $("elapsed").textContent = formatTime(elapsed);
   $("total").textContent = formatTime(progress.duration);
   const bar = $("bar");
