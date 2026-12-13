@@ -185,8 +185,37 @@ dialog .close {
 }
 
 #progress { margin: 0 0 1.25rem; }
-.bar { height: 6px; border-radius: 3px; background: #333; overflow: hidden; }
+/* Großer unsichtbarer Greifbereich um den dünnen Balken, damit er sich mit dem Finger gut ziehen lässt */
+#bar { position: relative; padding: 12px 0; cursor: pointer; touch-action: none; }
+#bar:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+#bar .track { height: 6px; border-radius: 3px; background: #333; overflow: hidden; transition: height 0.15s; }
 #bar-fill { height: 100%; width: 0; background: var(--accent); }
+#bar-knob {
+  position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+  border-radius: 50%; background: var(--text); opacity: 0; transition: opacity 0.15s; pointer-events: none;
+}
+#bar:hover .track, #bar.drag .track { height: 10px; }
+#bar:hover #bar-knob, #bar.drag #bar-knob, #bar:focus-visible #bar-knob { opacity: 1; }
+@media (hover: none) { #bar-knob { opacity: 1; } }
+
+/* Songtext */
+#lyrics h3 { font-size: 1.1rem; margin: 2rem 0 0.75rem; }
+#lyrics-lines {
+  position: relative; /* offsetTop der Zeilen bezieht sich auf diese Box */
+  list-style: none; margin: 0; padding: 0.5rem 0;
+  max-height: 16rem; overflow-y: auto; overscroll-behavior: contain;
+  border-radius: 12px; background: rgb(30 30 30 / 0.7);
+  color: var(--muted);
+}
+#lyrics-lines:empty { display: none; }
+#lyrics-lines li { padding: 0.2rem 1rem; }
+#lyrics-lines button {
+  display: block; width: 100%; min-height: 36px; padding: 0.2rem 0;
+  background: none; color: inherit; text-align: left; font-size: 1.05rem;
+}
+#lyrics-lines button:hover { color: var(--text); }
+#lyrics-lines button:focus-visible { outline: 2px solid var(--accent); }
+#lyrics-lines li.now { color: var(--text); font-weight: 700; }
 .times {
   display: flex;
   justify-content: space-between;

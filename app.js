@@ -464,12 +464,12 @@ const CONTROL = {
   pause: ["PUT", "/me/player/pause"],
 };
 
-async function control(action) {
+async function playerCommand(method, path) {
   if (!(store.get(STORE.scope) || "").includes("user-modify-playback-state")) {
     return showError("Für die Steuerung bitte einmal abmelden und neu anmelden, damit Spotify sie freigibt.");
   }
   try {
-    await api(CONTROL[action][1], CONTROL[action][0]);
+    await api(path, method);
     showError("");
   } catch (err) {
     if (err.authFailed) throw err;
@@ -477,6 +477,9 @@ async function control(action) {
   }
   setTimeout(tick, 400); // gleich den neuen Stand zeigen
 }
+
+const control = (action) => playerCommand(CONTROL[action][0], CONTROL[action][1]);
+const sessionExpired = () => { logout(); showError("Sitzung abgelaufen, bitte neu anmelden."); };
 
 // ---------- Anzeige ----------
 
@@ -501,6 +504,9 @@ function showStatus(msg) {
   $("similar").hidden = true;
   similarFor = null;
   genreRetryAt = 0;
+  $("lyrics").hidden = true;
+  lyricsFor = null;
+  lyricLines = [];
 }
 
 function renderGenres({ genres, source, error }) {
@@ -531,16 +537,167 @@ function formatTime(ms) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+let dragMs = null; // Position, während der Balken gezogen wird
+
+function elapsedNow() {
+  const { base, at, duration, playing } = progress;
+  return Math.min(duration, base + (playing ? Date.now() - at : 0));
+}
+
 function renderProgress() {
   $("progress").hidden = !progress;
   if (!progress) return;
-  const { base, at, duration, playing } = progress;
-  const elapsed = Math.min(duration, base + (playing ? Date.now() - at : 0));
-  $("bar-fill").style.width = `${(elapsed / duration) * 100}%`;
+  const elapsed = dragMs ?? elapsedNow();
+  const pct = `${(elapsed / progress.duration) * 100}%`;
+  $("bar-fill").style.width = pct;
+  $("bar-knob").style.left = pct;
   $("elapsed").textContent = formatTime(elapsed);
-  $("remaining").textContent = `-${formatTime(duration - elapsed)}`;
+  $("total").textContent = formatTime(progress.duration);
+  const bar = $("bar");
+  bar.setAttribute("aria-valuemin", 0);
+  bar.setAttribute("aria-valuemax", Math.round(progress.duration / 1000));
+  bar.setAttribute("aria-valuenow", Math.round(elapsed / 1000));
+  bar.setAttribute("aria-valuetext", `${formatTime(elapsed)} von ${formatTime(progress.duration)}`);
+  highlightLyrics(elapsedNow());
 }
-setInterval(() => { if (!document.hidden) renderProgress(); }, 1000);
+setInterval(() => { if (!document.hidden) renderProgress(); }, 500);
+
+async function seekTo(ms) {
+  if (!progress) return;
+  ms = Math.round(Math.min(Math.max(0, ms), progress.duration - 1000));
+  // Sofort anzeigen, Spotify meldet die neue Position erst beim nächsten Abruf.
+  Object.assign(progress, { base: ms, at: Date.now() });
+  lyricsTouchedAt = 0;
+  renderProgress();
+  await playerCommand("PUT", `/me/player/seek?position_ms=${ms}`);
+}
+
+{
+  const bar = $("bar");
+  const posAt = (e) => {
+    const r = bar.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * progress.duration;
+  };
+  const stop = () => { dragMs = null; bar.classList.remove("drag"); };
+  bar.addEventListener("pointerdown", (e) => {
+    if (!progress) return;
+    bar.setPointerCapture(e.pointerId);
+    bar.classList.add("drag");
+    dragMs = posAt(e);
+    renderProgress();
+  });
+  bar.addEventListener("pointermove", (e) => {
+    if (dragMs === null) return;
+    dragMs = posAt(e);
+    renderProgress();
+  });
+  bar.addEventListener("pointerup", () => {
+    if (dragMs === null) return;
+    const ms = dragMs;
+    stop();
+    seekTo(ms).catch(sessionExpired);
+  });
+  bar.addEventListener("pointercancel", () => { stop(); renderProgress(); });
+  bar.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -5000, ArrowRight: 5000, ArrowDown: -5000, ArrowUp: 5000 }[e.key];
+    if (!step || !progress) return;
+    e.preventDefault();
+    seekTo(elapsedNow() + step).catch(sessionExpired);
+  });
+}
+
+// ---------- Songtext (LRCLIB, ohne API-Key) ----------
+//
+// Spotify gibt eigenen Apps keine Lyrics. LRCLIB liefert Zeilen mit Zeitstempel („[01:02.50] Text“).
+
+const LRCLIB = "https://lrclib.net/api";
+let lyricsFor = null; // Song, dessen Songtext angezeigt wird
+let lyricLines = []; // [{ ms, el }] bei Text mit Zeitstempeln
+let lyricNow = -1;
+let lyricsTouchedAt = 0; // wann zuletzt selbst gescrollt wurde
+
+function parseLrc(text) {
+  const lines = [];
+  for (const raw of text.split("\n")) {
+    const stamps = [...raw.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    const words = raw.replace(/\[[^\]]*\]/g, "").trim();
+    for (const m of stamps) lines.push({ ms: Math.round((Number(m[1]) * 60 + Number(m[2])) * 1000), text: words || "♪" });
+  }
+  return lines.sort((a, b) => a.ms - b.ms);
+}
+
+async function fetchLyrics(item) {
+  const artist = item.artists?.[0]?.name || "";
+  const secs = Math.round(item.duration_ms / 1000);
+  const q = new URLSearchParams({ artist_name: artist, track_name: item.name || "", album_name: item.album?.name || "", duration: secs });
+  // 400 z. B. bei leerem Albumnamen: dann einfach über die Suche weiter.
+  const exact = await getJson(`${LRCLIB}/get?${q}`).catch(() => null);
+  if (exact) return exact;
+  // Kein exakter Treffer (z. B. anderer Albumname): Suche, nur Treffer mit passender Länge.
+  const found = await getJson(`${LRCLIB}/search?${new URLSearchParams({ artist_name: artist, track_name: item.name || "" })}`) || [];
+  const fits = found.filter((r) => Math.abs(r.duration - secs) <= 3);
+  return fits.find((r) => r.syncedLyrics) || fits.find((r) => r.plainLyrics || r.instrumental) || null;
+}
+
+async function loadLyrics(item, trackId) {
+  $("lyrics").hidden = false;
+  $("lyrics-lines").replaceChildren();
+  $("lyrics-note").textContent = "Suche Songtext …";
+  lyricLines = [];
+  lyricNow = -1;
+  let r;
+  try {
+    r = await fetchLyrics(item);
+  } catch {
+    if (lyricsFor !== trackId) return;
+    $("lyrics-note").textContent = "Songtext gerade nicht erreichbar, neuer Versuch gleich.";
+    setTimeout(() => { if (lyricsFor === trackId) lyricsFor = null; }, 30_000);
+    return;
+  }
+  if (lyricsFor !== trackId) return; // inzwischen läuft ein anderer Song
+
+  const synced = r?.syncedLyrics ? parseLrc(r.syncedLyrics) : [];
+  const plain = synced.length ? [] : (r?.plainLyrics || "").split("\n");
+  $("lyrics-note").textContent = r?.instrumental ? "Instrumental, kein Songtext."
+    : synced.length ? "Zeile antippen, um dorthin zu springen. Quelle: LRCLIB"
+    : plain.join("").trim() ? "Quelle: LRCLIB (ohne Zeitangaben)" : "Kein Songtext gefunden.";
+  lyricLines = synced.map(({ ms, text }) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.addEventListener("click", () => seekTo(ms).catch(sessionExpired));
+    const li = document.createElement("li");
+    li.append(b);
+    return { ms, el: li };
+  });
+  $("lyrics-lines").replaceChildren(...lyricLines.map((l) => l.el), ...plain.map((text) => {
+    const li = document.createElement("li");
+    li.textContent = text || "\u00a0";
+    return li;
+  }));
+  $("lyrics-lines").scrollTop = 0;
+  if (progress) highlightLyrics(elapsedNow());
+}
+
+function highlightLyrics(ms) {
+  let i = lyricLines.length - 1;
+  while (i >= 0 && lyricLines[i].ms > ms) i--;
+  if (i !== lyricNow) {
+    lyricLines[lyricNow]?.el.classList.remove("now");
+    lyricLines[i]?.el.classList.add("now");
+    lyricNow = i;
+  }
+  // Nach eigenem Scrollen 4 s Ruhe, dann wieder zur aktuellen Zeile.
+  const box = $("lyrics-lines");
+  const li = lyricLines[Math.max(i, 0)]?.el;
+  if (!li || Date.now() - lyricsTouchedAt < 4000 || $("lyrics").hidden) return;
+  const top = li.offsetTop - box.clientHeight / 2 + li.offsetHeight / 2;
+  if (Math.abs(box.scrollTop - top) > 2) box.scrollTo({ top, behavior: "smooth" });
+}
+
+for (const ev of ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"]) {
+  $("lyrics-lines").addEventListener(ev, () => { lyricsTouchedAt = Date.now(); }, { passive: true });
+}
 
 function setLink(id, url) {
   const a = $(id);
@@ -588,6 +745,11 @@ async function update() {
     $("status").textContent = "";
     $("track").hidden = false;
     lastKey = key;
+  }
+
+  if (lyricsFor !== trackId) {
+    lyricsFor = trackId;
+    loadLyrics(item, trackId);
   }
 
   const retry = genreRetryAt && Date.now() >= genreRetryAt;
@@ -670,7 +832,7 @@ $("playpause").innerHTML = ICON.pause;
 for (const id of ["prev", "next", "playpause"]) {
   $(id).addEventListener("click", (e) => {
     const action = id === "playpause" ? e.currentTarget.dataset.action || "pause" : id;
-    control(action).catch(() => { logout(); showError("Sitzung abgelaufen, bitte neu anmelden."); });
+    control(action).catch(sessionExpired);
   });
 }
 

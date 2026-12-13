@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css?v=10">
+  <link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
   <div id="backdrop" aria-hidden="true"></div>
@@ -36,8 +36,11 @@
           <h2 id="title"></h2>
           <p id="artist"></p>
           <div id="progress" hidden>
-            <div class="bar"><div id="bar-fill"></div></div>
-            <div class="times"><span id="elapsed"></span><span id="remaining"></span></div>
+            <div id="bar" role="slider" tabindex="0" aria-label="Position im Song">
+              <div class="track"><div id="bar-fill"></div></div>
+              <div id="bar-knob"></div>
+            </div>
+            <div class="times"><span id="elapsed"></span><span id="total"></span></div>
           </div>
           <div class="controls">
             <button id="prev" class="ctl" aria-label="Vorheriger Song"></button>
@@ -46,6 +49,11 @@
           </div>
           <ul id="genres" aria-label="Genres"></ul>
           <p id="genre-source" class="muted small"></p>
+          <section id="lyrics" hidden>
+            <h3>Songtext</h3>
+            <ol id="lyrics-lines"></ol>
+            <p id="lyrics-note" class="muted small"></p>
+          </section>
           <p class="links">
             <a id="open-track" target="_blank" rel="noopener">Song in Spotify öffnen</a>
             <a id="open-artist" target="_blank" rel="noopener">Künstler in Spotify öffnen</a>
@@ -76,7 +84,7 @@
   </dialog>
 
   <!-- ?v= bei jeder Änderung an CSS/JS erhöhen, damit Handy-Apps nicht die alte Version aus dem Cache nehmen -->
-  <script src="config.js?v=10"></script>
-  <script src="app.js?v=10"></script>
+  <script src="config.js?v=11"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

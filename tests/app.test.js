@@ -51,7 +51,7 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
   page.on("pageerror", (e) => errors.push(e.message));
 
   const S = { mode: "track", track: "t1", mbDown: false, appleDown: false, spotifyArtist500: false, controlFail: false };
-  const calls = { cp: [], artist: 0, refresh: 0, mb: [], apple: 0, lb: 0, wiki: [], control: [] };
+  const calls = { cp: [], artist: 0, refresh: 0, mb: [], apple: 0, lb: 0, wiki: [], control: [], lrc: [] };
   let challenge;
 
   await ctx.route("https://accounts.spotify.com/authorize*", (r) => {
@@ -83,7 +83,7 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
       return r.fulfill({ json: artistObj(url.split("/artists/")[1]) }); // Dev Mode 2026: kein genres-Feld
     }
     if (r.request().method() !== "GET") {
-      calls.control.push(`${r.request().method()} ${new URL(url).pathname}`);
+      calls.control.push(`${r.request().method()} ${new URL(url).pathname}${new URL(url).search}`);
       if (S.controlFail) return r.fulfill({ status: 403, json: { error: { status: 403, message: "Player command failed: Premium required" } } });
       if (url.endsWith("/pause")) S.mode = "paused";
       if (url.endsWith("/play")) S.mode = "track";
@@ -134,6 +134,25 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     r.fulfill({ json: { resultCount: results.length, results }, headers: { "Access-Control-Allow-Origin": "*" } });
   });
 
+  await ctx.route("https://lrclib.net/api/**", (r) => {
+    const u = new URL(r.request().url());
+    const p = u.searchParams;
+    calls.lrc.push(`${u.pathname} ${p.get("track_name")}`);
+    const cors = { "Access-Control-Allow-Origin": "*" };
+    // „Erster Song“ nur über die Suche (Albumname passt nicht), mit einem Treffer falscher Länge davor.
+    if (u.pathname === "/api/search" && p.get("track_name") === "Erster Song") {
+      assert.equal(p.get("artist_name"), "Die Band");
+      return r.fulfill({ headers: cors, json: [
+        { duration: 250, syncedLyrics: "[00:01.00] Falsche Version" },
+        { duration: 200, syncedLyrics: "[00:00.50] Eins\n[01:00.00] Zwei\n[01:30.00][02:30.00] Drei\n[02:00.00]\n" },
+      ] });
+    }
+    if (u.pathname === "/api/get" && p.get("track_name") === "Per Name") {
+      assert.equal(p.get("duration"), "200");
+      return r.fulfill({ headers: cors, json: { duration: 200, plainLyrics: "Nur Text\nohne Zeit" } });
+    }
+    r.fulfill(u.pathname === "/api/search" ? { headers: cors, json: [] } : { status: 404, headers: cors, json: { message: "Not found" } });
+  });
   await ctx.route("https://labs.api.listenbrainz.org/**", (r) => {
     calls.lb++;
     const u = new URL(r.request().url());
@@ -211,9 +230,15 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     assert.equal(await page.textContent("#title"), "Erster Song");
     assert.equal(await page.textContent("#artist"), "Die Band, Feature Gast");
     assert.match(await page.textContent("#elapsed"), /^1:0\d$/);
-    assert.match(await page.textContent("#remaining"), /^-2:\d\d$/);
+    assert.equal(await page.textContent("#total"), "3:20", "Gesamtlänge statt Restzeit");
     assert.equal(await page.getAttribute("#open-track", "href"), "https://open.spotify.com/track/t1");
     assert.equal(await page.getAttribute("#open-artist", "href"), "https://open.spotify.com/artist/a1");
+  });
+
+  await step("Songtext mit Zeitstempeln, aktuelle Zeile hervorgehoben", async () => {
+    await page.waitForFunction(() => document.querySelector("#lyrics-lines li.now")?.textContent === "Zwei", null, { timeout: 5000 });
+    assert.deepEqual(await page.$$eval("#lyrics-lines li", (l) => l.map((x) => x.textContent)), ["Eins", "Zwei", "Drei", "♪", "Drei"]);
+    assert.match(await page.textContent("#lyrics-note"), /antippen/);
   });
 
   await step("Genres von MusicBrainz über den Spotify-Link, sortiert, ohne count 0", async () => {
@@ -274,6 +299,7 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
   await step("Feature: 1. Künstler ohne Genres, Genres vom 2. Künstler", async () => {
     S.track = "t2";
     await waitTags(["german hip hop"]);
+    await page.waitForFunction(() => document.querySelector("#lyrics-note").textContent === "Kein Songtext gefunden.");
     await page.waitForSelector("#similar-empty:not([hidden])", { timeout: 8000 });
     assert.equal(await source(), "Genres laut MusicBrainz");
   });
@@ -281,6 +307,10 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
   await step("Namenssuche (mit „The“), falscher Treffer wird ignoriert", async () => {
     S.track = "t4";
     await waitTags(["synthpop"]);
+    // Songtext ohne Zeitstempel: nur anzeigen, keine Knöpfe
+    await page.waitForFunction(() => /ohne Zeitangaben/.test(document.querySelector("#lyrics-note").textContent));
+    assert.deepEqual(await page.$$eval("#lyrics-lines li", (l) => l.map((x) => x.textContent)), ["Nur Text", "ohne Zeit"]);
+    assert.equal(await page.$$eval("#lyrics-lines button", (l) => l.length), 0);
   });
 
   await step("Apple Music als letzte Quelle", async () => {
@@ -368,6 +398,44 @@ const artistObj = (id) => ({ id, name: ARTISTS[id].name, type: "artist", externa
     assert.match(await page.textContent("#error"), /abmelden und neu anmelden/);
     assert.equal(calls.control.length, n);
     await page.evaluate(() => localStorage.setItem("sg_scope", "user-read-currently-playing user-modify-playback-state"));
+  });
+
+  await step("Spulen: Zeile im Songtext antippen", async () => {
+    S.track = "t1"; // die Steuerungs-Tests haben weitergeschaltet
+    await page.waitForFunction(() => document.querySelector("#title").textContent === "Erster Song", null, { timeout: 15000 });
+    await page.waitForSelector("#lyrics-lines button:text-is('Eins')", { timeout: 5000 });
+    const n = calls.control.length;
+    await page.click("#lyrics-lines button:text-is('Eins')");
+    assert.deepEqual(calls.control.slice(n), ["PUT /v1/me/player/seek?position_ms=500"]);
+    assert.equal(await page.textContent("#lyrics-lines li.now"), "Eins");
+    assert.equal(await page.textContent("#elapsed"), "0:01");
+    assert(await page.isHidden("#error"));
+  });
+
+  await step("Spulen: Fortschrittsbalken antippen und ziehen", async () => {
+    const box = await page.locator("#bar").boundingBox();
+    const y = box.y + box.height / 2;
+    let n = calls.control.length;
+    await page.mouse.click(box.x + box.width / 2, y);
+    await page.waitForTimeout(100);
+    assert.deepEqual(calls.control.slice(n), ["PUT /v1/me/player/seek?position_ms=100000"]);
+    assert.equal(await page.textContent("#elapsed"), "1:40");
+    n = calls.control.length;
+    await page.mouse.move(box.x + box.width * 0.1, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.75, y, { steps: 5 });
+    assert.equal(await page.textContent("#elapsed"), "2:30", "Zielzeit beim Ziehen");
+    assert(await page.$eval("#bar", (b) => b.classList.contains("drag")));
+    assert.equal(calls.control.length, n, "erst beim Loslassen spulen");
+    await page.mouse.up();
+    await page.waitForTimeout(100);
+    assert.deepEqual(calls.control.slice(n), ["PUT /v1/me/player/seek?position_ms=150000"]);
+    assert.equal(await page.getAttribute("#bar", "aria-valuenow"), "150");
+    n = calls.control.length;
+    await page.focus("#bar");
+    await page.keyboard.press("ArrowLeft");
+    await page.waitForTimeout(100);
+    assert.match(calls.control[n], /seek\?position_ms=14\d{4}$/);
   });
 
   await step("401: Token wird erneuert, kein Fehler", async () => {
